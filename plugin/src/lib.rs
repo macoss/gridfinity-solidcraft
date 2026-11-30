@@ -1411,8 +1411,15 @@ mod guest {
             Some(folder) => host("timeline.delete", json!({"groups": [folder]})),
             None => host("timeline.delete", json!({"features": item["features"]})),
         }.map_err(|e| invalid(format!("could not remove the old {entry}: {e}")))?;
+        // Only the parameters still in the design: one the user deleted, or one a design saved by
+        // 1.7.2 or older still lists after its label was cleared (#20), would fail the run.
+        let list = host("parameters.list", json!({"filter": "user"})).map_err(&invalid)?;
+        let present: Vec<&str> = list["parameters"].as_array().into_iter().flatten()
+            .filter_map(|p| p["name"].as_str()).collect();
         for n in item["parameters"].as_object().into_iter().flatten().filter_map(|(_, n)| n.as_str()) {
-            let _ = host("parameters.delete", json!({"name": n}));
+            if present.contains(&n) {
+                let _ = host("parameters.delete", json!({"name": n}));
+            }
         }
         let failing = deleted["failing"].as_array().map_or(0, |f| f.len());
         build(entry, params, Some(name), failing)
@@ -1553,10 +1560,13 @@ mod guest {
         }
         // The settings go in the design, so Edit bin can make it again with a change. Best
         // effort too: without them the part is still there, it just can't be edited.
-        let mut items = json!({});
-        if let Some(old) = replaces.filter(|&old| old != body) {
-            items[old] = Value::Null;
+        // A patch merges into what is stored, so the part it replaces goes first: merged, the
+        // old settings and parameter names would stay beside the new ones (#20: a cleared label
+        // kept its parameter, and the next Edit bin failed deleting it).
+        if let Some(old) = replaces {
+            let _ = host("storage.patch", json!({"patch": {"items": {old: null}}}));
         }
+        let mut items = json!({});
         items[body.as_str()] = stored_item(entry, &params, folder.as_ref(), &run.features, run.param_names());
         let _ = host("storage.patch", json!({"patch": {"items": items}}));
         let mut reply = json!({"body": body, "commands": total});
