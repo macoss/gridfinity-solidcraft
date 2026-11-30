@@ -247,7 +247,22 @@ pub fn parse_bin(params: &Value) -> Result<BinOptions, String> {
         },
         lid_fit: get_mm(p, "lid_fit", geometry::LID_FIT, 0.0, 0.5)?,
         leave_out: get_leave_out(p, nx, ny, "bin")?,
+        comps: vec![],
     };
+    // compartments of their own sizes: their grid takes the place of the dividers
+    if let Some(layout) = get_layout(p)? {
+        if o.div_x + o.div_y > 0 {
+            return Err("Compartments and Dividers both split the bin: use one of them (set the dividers to 0).".into());
+        }
+        if solid {
+            return Err("Compartments need a hollow bin: a solid one has none.".into());
+        }
+        let (cols, rows, comps) = layout;
+        o.div_x = cols - 1;
+        o.div_y = rows - 1;
+        o.comps = comps;
+    }
+    get_depths(p, &mut o)?;
     if !o.leave_out.is_empty() {
         if o.filler.iter().any(|&f| f > 0.0) {
             return Err("A bin with cells left out has no filler: set the fillers to 0, or leave no cells out.".into());
@@ -436,6 +451,123 @@ pub fn parse_baseplate(params: &Value) -> Result<BaseplateOptions, String> {
 
 /// The Outline label style as the form names it.
 pub const OUTLINE_STYLE: &str = "Outline (one layer, multicolour)";
+
+/// `compartments`: the compartments drawn with letters, a row at a time from the back, rows
+/// separated by / (or , ; |): "AAB/CDB" is a wide A and a tall B at the back, C and D in front.
+/// The same letter is one compartment, which must be a rectangle. Returns the grid's columns and
+/// rows and the compartments in reading order.
+fn get_layout(p: &Map<String, Value>) -> Result<Option<(u32, u32, Vec<geometry::Comp>)>, String> {
+    let text = match p.get("compartments") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) if s.trim().is_empty() || s.trim() == "-" => return Ok(None),
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => return Err("Compartments must be text such as \"AAB/CDB\"".into()),
+    };
+    // back row first, as written
+    let lines: Vec<Vec<char>> = text.split(['/', ',', ';', '|', '\n']).map(|l| l.chars().filter(|c| !c.is_whitespace()).collect::<Vec<_>>())
+        .filter(|l| !l.is_empty()).collect();
+    let cols = lines[0].len();
+    if lines.iter().any(|l| l.len() != cols) {
+        return Err(format!("Compartments: every row needs as many letters as the first ({cols}): \"{}\"", text.trim()));
+    }
+    let rows = lines.len();
+    let most = MAX_DIVIDERS as usize + 1;
+    if cols > most || rows > most {
+        return Err(format!("Compartments: at most {most} letters across and {most} rows"));
+    }
+    if let Some(c) = lines.iter().flatten().find(|c| !c.is_ascii_alphanumeric()) {
+        return Err(format!("Compartments: \"{c}\" is not a letter or digit; write each row with letters, e.g. AAB/CDB"));
+    }
+    let mut comps = Vec::new();
+    let mut seen: Vec<char> = Vec::new();
+    // reading order: from the back row, left to right, each compartment where it starts
+    for line in &lines {
+        for &ch in line {
+            if seen.contains(&ch) {
+                continue;
+            }
+            seen.push(ch);
+            let cells: Vec<(usize, usize)> = lines.iter().enumerate()
+                .flat_map(|(l, row)| row.iter().enumerate().filter(|(_, &x)| x == ch).map(move |(c, _)| (l, c))).collect();
+            let (l0, l1) = (cells.iter().map(|x| x.0).min().unwrap(), cells.iter().map(|x| x.0).max().unwrap());
+            let (c0, c1) = (cells.iter().map(|x| x.1).min().unwrap(), cells.iter().map(|x| x.1).max().unwrap());
+            if cells.len() != (l1 - l0 + 1) * (c1 - c0 + 1) {
+                return Err(format!("Compartments: {ch} must be a rectangle of cells"));
+            }
+            // rows counted from the front
+            comps.push(geometry::Comp { c0: c0 as u32, c1: c1 as u32 + 1, r0: (rows - 1 - l1) as u32, r1: (rows - l0) as u32, depth: 0.0 });
+        }
+    }
+    if comps.len() > 1 || rows * cols > 1 {
+        Ok(Some((cols as u32, rows as u32, comps)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// `compartment_depths`: "C 15, D 10" makes compartment C 15 mm deep and D 10, below the top of
+/// the inside, on a raised floor. Letters as in Compartments, or numbers in reading order (1, 2,
+/// ...) for compartments that aren't drawn.
+fn get_depths(p: &Map<String, Value>, o: &mut BinOptions) -> Result<(), String> {
+    let text = match p.get("compartment_depths") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::String(s)) if s.trim().is_empty() || s.trim() == "-" => return Ok(()),
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => return Err("Compartment depths must be text such as \"C 15, D 10\"".into()),
+    };
+    if o.solid {
+        return Err("Compartment depths need a hollow bin.".into());
+    }
+    let names = compartment_names(p);
+    if o.comps.is_empty() {
+        o.comps = o.compartments();
+    }
+    let inside = o.sized_top() - o.floor();
+    for t in text.split([',', ';', '/']).map(str::trim).filter(|t| !t.is_empty()) {
+        let (name, size) = t.split_once(['=', ':', ' ']).map(|(a, b)| (a.trim(), b.trim()))
+            .ok_or(format!("Compartment depths: write a compartment and its depth in mm, e.g. C 15 (not \"{t}\")"))?;
+        let depth: f64 = size.trim_end_matches("mm").trim().parse().map_err(|_| format!("Compartment depths: \"{size}\" is not a number of mm"))?;
+        let i = names.iter().position(|n| n.eq_ignore_ascii_case(name))
+            .or_else(|| name.parse::<usize>().ok().filter(|&k| k >= 1 && k <= o.comps.len()).map(|k| k - 1))
+            .ok_or(format!("Compartment depths: there is no compartment {name}"))?;
+        if !(2.0..=inside).contains(&depth) {
+            return Err(format!("Compartment depths: {name} must be from 2 to {} mm deep (the inside of a {}-unit bin)", mm(inside), o.units));
+        }
+        o.comps[i].depth = depth;
+    }
+    Ok(())
+}
+
+/// The compartments' letters as Compartments names them, in reading order ("" without it).
+fn compartment_names(p: &Map<String, Value>) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    if let Some(Value::String(s)) = p.get("compartments") {
+        for ch in s.split(['/', ',', ';', '|', '\n']).flat_map(|l| l.chars().filter(|c| c.is_ascii_alphanumeric())) {
+            if !seen.contains(&ch.to_string()) {
+                seen.push(ch.to_string());
+            }
+        }
+    }
+    seen
+}
+
+/// The compartments drawn with letters, A, B, ... in reading order: "AAB/CDB".
+pub fn layout_text(o: &BinOptions) -> String {
+    let (cols, rows) = (o.div_x + 1, o.div_y + 1);
+    let comps = o.compartments();
+    let letter = |i: usize| (if i < 26 { b'A' + i as u8 } else if i < 52 { b'a' + (i - 26) as u8 } else { b'0' + ((i - 52) % 10) as u8 }) as char;
+    (0..rows).rev().map(|r| (0..cols).map(|c| comps.iter().position(|q| (q.c0..q.c1).contains(&c) && (q.r0..q.r1).contains(&r))
+        .map_or('.', letter)).collect::<String>()).collect::<Vec<_>>().join("/")
+}
+
+/// The compartments' depths as Compartment depths takes them: "C 15, D 10" (numbers when the
+/// compartments aren't drawn), or "-" for none.
+pub fn depths_text(o: &BinOptions, drawn: bool) -> String {
+    let letters: Vec<char> = layout_text(o).chars().filter(|c| *c != '/').fold(Vec::new(), |mut v, c| { if !v.contains(&c) { v.push(c) } v });
+    let v: Vec<String> = o.compartments().iter().enumerate().filter(|(_, c)| c.depth > 0.0)
+        .map(|(i, c)| format!("{} {}", if drawn { letters[i].to_string() } else { (i + 1).to_string() }, mm(c.depth))).collect();
+    if v.is_empty() { "-".to_string() } else { v.join(", ") }
+}
 
 /// Cells as `leave_out` writes them: "3-1, 3-2".
 pub fn cells_text(cells: &[[u32; 2]]) -> String {
@@ -952,11 +1084,18 @@ pub fn apply_edits(params: &Value, edits: &Value) -> Value {
     if let Some(v) = edits.get("inside_label_text_height").and_then(|v| v.as_f64()).filter(|&v| v > 0.0) {
         p["inside_label_text_height"] = json!(v);
     }
-    // cells left out: as given, "-" for none, empty keeps the bin's
-    match edits.get("leave_out").and_then(|v| v.as_str()).map(str::trim) {
-        Some("-") => p["leave_out"] = json!(""),
-        Some(t) if !t.is_empty() => p["leave_out"] = json!(t),
-        _ => {}
+    // cells left out and compartments: as given, "-" for none, empty keeps the bin's
+    for key in ["leave_out", "compartments", "compartment_depths"] {
+        match edits.get(key).and_then(|v| v.as_str()).map(str::trim) {
+            Some("-") => p[key] = json!(""),
+            Some(t) if !t.is_empty() => p[key] = json!(t),
+            _ => {}
+        }
+    }
+    // drawn compartments take the place of the dividers
+    if p.get("compartments").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty() && s.trim() != "-") {
+        p["dividers_x"] = json!(0);
+        p["dividers_y"] = json!(0);
     }
     match edits.get("inside_label_text_font").and_then(|v| v.as_str()).map(str::trim) {
         Some("-") => p["inside_label_text_font"] = json!(""),
@@ -990,7 +1129,7 @@ pub const KEEP: &str = "Keep";
 
 /// The `edit` fields as they are before a bin is picked: every one keeps what the bin has.
 pub fn edit_keep_fields() -> Value {
-    json!({"cells_x": 0, "cells_y": 0, "height": 0, "leave_out": "", "dividers_x": -1, "dividers_y": -1, "inside": KEEP,
+    json!({"cells_x": 0, "cells_y": 0, "height": 0, "leave_out": "", "compartments": "", "compartment_depths": "", "dividers_x": -1, "dividers_y": -1, "inside": KEEP,
            "inside_scoop": KEEP, "inside_scoop_radius": 0, "inside_label_tab": KEEP, "inside_label_tab_width": 0,
            "inside_label_text": "", "inside_label_text_style": KEEP, "inside_label_icon": KEEP, "inside_label_text_size": -1,
            "inside_label_text_height": 0, "inside_label_text_font": "", "holes_magnet": KEEP, "magnet_diameter": 0,
@@ -1028,11 +1167,14 @@ pub fn bin_dialog(values: &Value) -> Value {
 /// settings. Given back to `apply_edits` unchanged, they make the same bin.
 pub fn edit_fields(params: &Value) -> Result<Value, String> {
     let o = parse_bin(params)?;
+    let drawn = params.get("compartments").and_then(|v| v.as_str()).is_some_and(|s| get_layout(&json!({"compartments": s}).as_object().cloned().unwrap_or_default()).ok().flatten().is_some());
     let yes_no = |b: bool| if b { "Yes" } else { "No" };
     Ok(json!({
         "cells_x": o.nx, "cells_y": o.ny, "height": o.units,
         "leave_out": if o.leave_out.is_empty() { "-".to_string() } else { cells_text(&o.leave_out) },
-        "dividers_x": o.div_x, "dividers_y": o.div_y,
+        "dividers_x": if drawn { 0 } else { o.div_x }, "dividers_y": if drawn { 0 } else { o.div_y },
+        "compartments": if drawn { layout_text(&o) } else { "-".to_string() },
+        "compartment_depths": depths_text(&o, drawn),
         "inside": if o.solid { "Solid (for custom cutouts)" } else if o.eco { "Eco (thin walls, hollow feet)" } else { "Hollow" },
         "inside_scoop": if o.scoop_auto { "Auto" } else if o.scoop > 0.0 { "Custom" } else { "None" },
         "inside_scoop_radius": o.scoop,
@@ -2275,6 +2417,44 @@ mod tests {
         assert!(plan("bin", &json!({"lid": "Lid"})).is_err());
         let (_, none) = plan("bin", &json!({})).unwrap();
         assert!(!none.iter().any(|v| v["params"]["body_name"].as_str().is_some_and(|b| b.ends_with(" Lid"))));
+    }
+
+    #[test]
+    fn compartments_of_their_own_sizes() {
+        let o = parse_bin(&json!({"width": 3, "depth": 2, "height": 6, "compartments": "AAB/CDB", "compartment_depths": "C 15"})).unwrap();
+        assert_eq!((o.div_x, o.div_y), (2, 1));
+        use geometry::Comp;
+        assert_eq!(o.comps, vec![
+            Comp { c0: 0, c1: 2, r0: 1, r1: 2, depth: 0.0 }, Comp { c0: 2, c1: 3, r0: 0, r1: 2, depth: 0.0 },
+            Comp { c0: 0, c1: 1, r0: 0, r1: 1, depth: 15.0 }, Comp { c0: 1, c1: 2, r0: 0, r1: 1, depth: 0.0 },
+        ]);
+        assert_eq!(layout_text(&o), "AAB/CDB");
+        assert_eq!(label_areas(&o).len(), 4);
+        let (_, c) = plan("bin", &json!({"width": 3, "depth": 2, "height": 6, "compartments": "AAB/CDB", "compartment_depths": "C 15",
+            "inside_scoop": "Auto"})).unwrap();
+        // dividers only between different compartments: across X at 1 (front row only) and 2, across Y under A and C/D
+        let boxes: Vec<_> = c.iter().filter(|v| v["command"] == "solid.box" && v["params"]["operation"] == "join").collect();
+        assert_eq!(boxes.len(), 4, "{boxes:?}"); // C's raised floor and three dividers
+        // the same as dividers when every compartment is one cell
+        assert_eq!(plan("bin", &json!({"width": 2, "compartments": "AB/CD", "inside_scoop": "Auto"})).unwrap().1,
+                   plan("bin", &json!({"width": 2, "dividers_x": 1, "dividers_y": 1, "inside_scoop": "Auto"})).unwrap().1);
+        // depths by number without drawn compartments
+        assert_eq!(parse_bin(&json!({"dividers_x": 2, "compartment_depths": "2 10"})).unwrap().comps[1].depth, 10.0);
+        let e = |p: Value| parse_bin(&p).unwrap_err();
+        assert!(e(json!({"compartments": "AB/BA"})).contains("rectangle"));
+        assert!(e(json!({"compartments": "AB/C"})).contains("as many letters"));
+        assert!(e(json!({"compartments": "AB", "dividers_x": 1})).contains("Dividers"));
+        assert!(e(json!({"compartments": "A-B"})).contains("not a letter"));
+        assert!(e(json!({"compartments": "AB", "compartment_depths": "C 10"})).contains("no compartment C"));
+        assert!(e(json!({"compartments": "AB", "compartment_depths": "A 40"})).contains("from 2 to"));
+        // Edit bin: shows them, applied as they are nothing changes
+        let stored = json!({"width": 3, "depth": 2, "height": 6, "compartments": "AAB/CDB", "compartment_depths": "C 15", "inside_label_tab": "Printed text",
+            "inside_label_text": "A; B; C; D"});
+        let f = edit_fields(&stored).unwrap();
+        assert_eq!((f["compartments"].as_str(), f["compartment_depths"].as_str(), f["dividers_x"].as_u64()), (Some("AAB/CDB"), Some("C 15"), Some(0)));
+        assert_eq!(plan("bin", &apply_edits(&stored, &f)), plan("bin", &stored));
+        let back = apply_edits(&stored, &json!({"compartments": "-", "compartment_depths": "-", "dividers_x": 1, "inside_label_text": "-"}));
+        assert_eq!(parse_bin(&back).unwrap().comps, vec![]);
     }
 
     #[test]

@@ -65,6 +65,20 @@ one undo step, editable afterwards, and they keep working without the plugin.
   size stays as it was fitted, so keep a new label about as long. The label's extrude shows a
   warning that its letters don't touch the label body: that is expected, they are kept as one body
   on purpose.
+- **Compartments of their own sizes** (`compartments`, "Compartments (layout)"): draw the
+  compartments with letters, a row at a time from the back, rows separated by `/`. The same letter
+  is one compartment and must be a rectangle: `AAB/CDB` is a wide A and a tall B at the back, and C
+  and D in front of A. Dividers go only between different compartments, each compartment gets its
+  own scoop along its front and label tab along its back, as wide as it is, and the labels follow
+  the compartments in reading order (A, B, C, D). Leave Dividers across X and Y at 0.
+  **Compartment depths** (`compartment_depths`): `C 15, D 10` makes C 15 mm and D 10 mm deep below
+  the top of the inside, on a raised floor (the scoop follows it). Without drawn compartments, name
+  them 1, 2, … in reading order. Edit bin shows both and changes them (`-` goes back to dividers or
+  to full depth).
+
+  | AAB/CDB with C 15 mm deep, and ABC/ADC/EEE with B 10 and D 20 mm deep | From above |
+  |---|---|
+  | ![Compartments](docs/images/bin-compartments.png) | ![Compartments from above](docs/images/bin-compartments-top.png) |
 - **Label icons** (`inside_label_icon`): a screw, nut, washer or insert before the label's text,
   as tall as its capitals and part of the label body. Pick one for every label in the form, or
   start a label with its own: `[nut] M3; [socket] M3x10; [washer] M3`, and `[none]` for a label

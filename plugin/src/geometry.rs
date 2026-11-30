@@ -117,6 +117,20 @@ pub struct BinOptions {
     /// Cells left out, column-row from 1 at the front left, for an L, T or other shape: the walls,
     /// lip, inside and lid follow the cells that are left (no filler with these).
     pub leave_out: Vec<[u32; 2]>,
+    /// Compartments of their own sizes on the grid the dividers make (div_x + 1 by div_y + 1),
+    /// in reading order; empty: every grid cell is a compartment.
+    pub comps: Vec<Comp>,
+}
+
+/// A compartment: grid columns `c0..c1` and rows `r0..r1` (from the front), and how deep it is
+/// below the top of the inside (mm, 0: down to the floor).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Comp {
+    pub c0: u32,
+    pub c1: u32,
+    pub r0: u32,
+    pub r1: u32,
+    pub depth: f64,
 }
 
 /// A bin's lid: none, flat on top, or with a stacking lip on top, so another bin stands on it.
@@ -244,6 +258,16 @@ pub(crate) fn shape_items(corners: &[([i64; 2], bool)], corner: [f64; 2], pitch:
 }
 
 impl BinOptions {
+    /// The compartments in reading order (back row first, left to right): the custom ones, or
+    /// one per grid cell.
+    pub fn compartments(&self) -> Vec<Comp> {
+        if !self.comps.is_empty() {
+            return self.comps.clone();
+        }
+        let (cols, rows) = (self.div_x + 1, self.div_y + 1);
+        (0..rows).rev().flat_map(|r| (0..cols).map(move |c| Comp { c0: c, c1: c + 1, r0: r, r1: r + 1, depth: 0.0 })).collect()
+    }
+
     /// The bin's outline `inset` in from its outside, as sketch items, moved `dx` along X (for
     /// the lid beside it): a rounded rectangle, or the shape the cells left make. Corners on the
     /// outside are rounded as the feet are, less the inset; inner corners by GAP / 2 + the inset,
@@ -403,19 +427,17 @@ pub fn label_areas(o: &BinOptions) -> Vec<(f64, f64, f64, f64)> {
     let depth = id / rows as f64 - if rows > 1 { DIVIDER / 2.0 } else { 0.0 };
     let label = o.label_width(depth);
     let mut v = Vec::new();
-    for k in (0..rows).rev() {
-        let hi = y0 + id * (k + 1) as f64 / rows as f64 - if k + 1 < rows { DIVIDER / 2.0 } else { 0.0 };
+    for c in o.compartments() {
+        let hi = y0 + id * c.r1 as f64 / rows as f64 - if c.r1 < rows { DIVIDER / 2.0 } else { 0.0 };
         // the lip hangs over the back of the last row's tab
-        let hidden = if k + 1 == rows && o.lip { (LIP.0 + LIP.2 - back_wall).max(0.0) } else { 0.0 };
+        let hidden = if c.r1 == rows && o.lip { (LIP.0 + LIP.2 - back_wall).max(0.0) } else { 0.0 };
         // under the tab's front edge the 45° underside leaves it thin: sunk text keeps its depth
         // plus the margin of tab under it
         let thin = if o.flush { o.text_height } else { 0.0 };
         let (front, back) = (hi - label + LABEL_MARGIN_Y + thin, hi - hidden - LABEL_MARGIN_Y);
-        for j in 0..cols {
-            let lo_x = if j > 0 { o.divider_x(j) + DIVIDER / 2.0 } else { x0 };
-            let hi_x = if j + 1 < cols { o.divider_x(j + 1) - DIVIDER / 2.0 } else { x0 + ow };
-            v.push(((lo_x + hi_x) / 2.0, (front + back) / 2.0, hi_x - lo_x - 2.0 * LABEL_MARGIN, back - front));
-        }
+        let lo_x = if c.c0 > 0 { o.divider_x(c.c0) + DIVIDER / 2.0 } else { x0 };
+        let hi_x = if c.c1 < cols { o.divider_x(c.c1) - DIVIDER / 2.0 } else { x0 + ow };
+        v.push(((lo_x + hi_x) / 2.0, (front + back) / 2.0, hi_x - lo_x - 2.0 * LABEL_MARGIN, back - front));
     }
     v
 }
@@ -655,103 +677,187 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
         let (front_wall, back_wall) = o.front_back_walls();
         let (y_front, y_back) = (cy - d / 2.0 + wall, cy + d / 2.0 - wall);
         let lip_top = z + if o.lip { (LIP.0 + LIP.2 - wall).max(0.0) } else { 0.0 };
-        // Scoops and label tabs: one profile per row of compartments, drawn across Y on a YZ
-        // sketch at the cavity's left side and extruded right across the whole inside.
+        // Scoops and label tabs: each compartment has a scoop along its front and a tab along
+        // its back. Their profiles are drawn across Y on a YZ sketch at the left of a run of
+        // compartments side by side and extruded right across the run: neighbours whose fronts
+        // (or backs) line up, on the same floor, share one. With every grid cell a compartment
+        // that is one run across the whole inside.
         let rows = o.div_y + 1;
+        let cols = o.div_x + 1;
         let row = |k: u32| {
             let lo = y0 + id * k as f64 / rows as f64 + if k > 0 { DIVIDER / 2.0 } else { 0.0 };
             let hi = y0 + id * (k + 1) as f64 / rows as f64 - if k + 1 < rows { DIVIDER / 2.0 } else { 0.0 };
             (lo, hi)
         };
+        // a grid line's place: the inside's sides (and front and back) at the ends, else the
+        // middle of the divider there
+        let col_x = |c: u32, past: f64| if c == 0 { x0 - past } else if c == cols { x0 + iw + past } else { o.divider_x(c) };
+        let row_y = |k: u32| y0 + id * k as f64 / rows as f64;
         let depth = row(0).1 - row(0).0;
         let e = 0.01; // reach a little into the wall and floor, so the shapes join solidly
         let label = if o.label { o.label_width(depth) } else { 0.0 };
-        let mut profiles = Vec::new();
         let r = o.scoop_radius(depth, label);
-        if r > 0.5 {
-            for k in 0..rows {
-                let yf = row(k).0;
-                // a concave quarter circle, centre (yf + r, floor + r), from the floor up the
-                // wall, in straight steps (a true arc, tangent to floor and wall, makes the
-                // kernel's boolean fail), closed by lines just inside the wall and floor
-                // (in the front row, through a thickened front wall up to the lip)
-                let thick = k == 0 && front_wall > wall;
-                let back = if thick { y_front - e } else { yf - e };
-                let mut pts = vec![[back, floor - e]];
-                pts.extend((0..=SCOOP_STEPS).map(|i| {
-                    let t = std::f64::consts::FRAC_PI_2 * (3.0 - i as f64 / SCOOP_STEPS as f64);
-                    [yf + r + r * t.cos(), floor + r + r * t.sin()]
-                }));
-                if thick {
-                    pts.extend([[yf, lip_top.max(floor + r)], [back, lip_top.max(floor + r)]]);
-                } else {
-                    pts.push([yf - e, floor + r]);
-                }
-                let pts: Vec<[f64; 2]> = pts.iter().map(|&[u, v]| [r4(u), r4(v)]).collect();
-                profiles.push(cmd("sketch.line", json!({"points": pts, "closed": true})));
-                keep.push([x0 - 5.0, yf - 5.0, x0 + iw + 5.0, yf + r]);
+        let comps = o.compartments();
+        // a compartment made shallower stands on a raised floor
+        let floor_of = |c: &Comp| if c.depth > 0.0 { (z - c.depth).max(floor) } else { floor };
+        let mut trim = false;
+        for c in comps.iter().filter(|c| floor_of(c) > floor) {
+            // reaching a little into the walls and the floor: faces that only touch them make the
+            // kernel's join fail
+            let (xa, xb) = (col_x(c.c0, e), col_x(c.c1, e));
+            let (ya, yb) = (row_y(c.r0) - if c.r0 == 0 { e } else { 0.0 }, row_y(c.r1) + if c.r1 == rows { e } else { 0.0 });
+            out.push(cmd("solid.box", json!({"corner": [r4(xa), r4(ya), r4(floor - e)], "length": r4(xb - xa), "width": r4(yb - ya),
+                "height": r4(floor_of(c) - floor + e), "operation": "join", "targets": [b]})));
+            keep.push([xa, ya, xb, yb]);
+            trim = true;
+        }
+        // (kind: 0 scoop, 1 front wall alone, 2 tab; row; floor) and the columns each covers
+        let mut feats: Vec<((u8, u32, u64), Vec<(u32, u32)>)> = Vec::new();
+        let mut add = |key: (u8, u32, u64), cs: (u32, u32)| match feats.iter_mut().find(|f| f.0 == key) {
+            Some(f) => f.1.push(cs),
+            None => feats.push((key, vec![cs])),
+        };
+        for c in &comps {
+            let f = floor_of(c).to_bits();
+            if r > 0.5 {
+                add((0, c.r0, f), (c.c0, c.c1));
+            }
+            if label > 0.0 {
+                add((2, c.r1 - 1, f), (c.c0, c.c1));
             }
         }
         if front_wall > wall && r <= 0.5 {
             // no scoop to carry it: the thickened front wall on its own
-            let pts: Vec<[f64; 2]> = [[y_front - e, floor - e], [y0, floor - e], [y0, lip_top], [y_front - e, lip_top]]
-                .iter().map(|&[u, v]| [r4(u), r4(v)]).collect();
-            profiles.push(cmd("sketch.line", json!({"points": pts, "closed": true})));
+            add((1, 0, floor.to_bits()), (0, cols));
         }
-        if label > 0.0 {
-            for k in 0..rows {
-                let yb = row(k).1;
-                // in the back row, through a thickened back wall up to the lip
-                let thick = k + 1 == rows && back_wall > wall;
-                let back = if thick { y_back + e } else { yb + e };
-                // a 45° underside from the front edge back to the wall; in a bin too low for
-                // that it meets the floor first (or leaves less than 1 mm under the tab), and the
-                // tab stands on a block there. Sized for the planned height, like the scoop: a
-                // bin made taller in Parameters keeps the shape, its front just steeper
-                let room = o.sized_top() - floor;
-                let mut pts = if thick { vec![[back, lip_top], [yb, lip_top], [yb, z]] } else { vec![[back, z]] };
-                pts.push([yb - label, z]);
-                if label < room - 1.0 {
-                    pts.push([if thick { yb } else { yb + e }, z - label - e]);
-                    if thick {
-                        pts.extend([[yb, floor - e], [back, floor - e]]);
-                    }
-                } else {
-                    pts.extend([[yb - label + room, floor - e], [back, floor - e]]);
+        let mut runs: Vec<((u32, u32), Vec<(u8, u32, f64)>)> = Vec::new();
+        for ((kind, k, f), mut spans) in feats {
+            spans.sort();
+            let mut merged: Vec<(u32, u32)> = Vec::new();
+            for s in spans {
+                match merged.last_mut() {
+                    Some(m) if m.1 == s.0 => m.1 = s.1,
+                    _ => merged.push(s),
                 }
+            }
+            for m in merged {
+                match runs.iter_mut().find(|run| run.0 == m) {
+                    Some(run) => run.1.push((kind, k, f64::from_bits(f))),
+                    None => runs.push((m, vec![(kind, k, f64::from_bits(f))])),
+                }
+            }
+        }
+        runs.sort_by_key(|run| run.0);
+        let scooped = !runs.is_empty();
+        for (i, ((c0, c1), mut items)) in runs.into_iter().enumerate() {
+            items.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            let mut profiles = Vec::new();
+            for (kind, k, fl) in items {
+                let pts = match kind {
+                    0 => {
+                        // a concave quarter circle, centre (yf + r, floor + r), from the floor up
+                        // the wall, in straight steps (a true arc, tangent to floor and wall,
+                        // makes the kernel's boolean fail), closed by lines just inside the wall
+                        // and floor (in the front row, through a thickened front wall up to the lip)
+                        let r = r.min(z - fl);
+                        let yf = row(k).0;
+                        let thick = k == 0 && front_wall > wall;
+                        let back = if thick { y_front - e } else { yf - e };
+                        let mut pts = vec![[back, fl - e]];
+                        pts.extend((0..=SCOOP_STEPS).map(|i| {
+                            let t = std::f64::consts::FRAC_PI_2 * (3.0 - i as f64 / SCOOP_STEPS as f64);
+                            [yf + r + r * t.cos(), fl + r + r * t.sin()]
+                        }));
+                        if thick {
+                            pts.extend([[yf, lip_top.max(fl + r)], [back, lip_top.max(fl + r)]]);
+                        } else {
+                            pts.push([yf - e, fl + r]);
+                        }
+                        keep.push([col_x(c0, 5.0), yf - 5.0, col_x(c1, 5.0), yf + r]);
+                        pts
+                    }
+                    1 => vec![[y_front - e, floor - e], [y0, floor - e], [y0, lip_top], [y_front - e, lip_top]],
+                    _ => {
+                        let yb = row(k).1;
+                        // in the back row, through a thickened back wall up to the lip
+                        let thick = k + 1 == rows && back_wall > wall;
+                        let back = if thick { y_back + e } else { yb + e };
+                        // a 45° underside from the front edge back to the wall; in a bin too low
+                        // for that it meets the floor first (or leaves less than 1 mm under the
+                        // tab), and the tab stands on a block there. Sized for the planned
+                        // height, like the scoop: a bin made taller in Parameters keeps the
+                        // shape, its front just steeper
+                        let room = o.sized_top() - fl;
+                        let mut pts = if thick { vec![[back, lip_top], [yb, lip_top], [yb, z]] } else { vec![[back, z]] };
+                        pts.push([yb - label, z]);
+                        if label < room - 1.0 {
+                            pts.push([if thick { yb } else { yb + e }, z - label - e]);
+                            if thick {
+                                pts.extend([[yb, fl - e], [back, fl - e]]);
+                            }
+                        } else {
+                            pts.extend([[yb - label + room, fl - e], [back, fl - e]]);
+                        }
+                        pts
+                    }
+                };
                 let pts: Vec<[f64; 2]> = pts.iter().map(|&[u, v]| [r4(u), r4(v)]).collect();
                 profiles.push(cmd("sketch.line", json!({"points": pts, "closed": true})));
             }
-        }
-        let scooped = !profiles.is_empty();
-        if scooped {
-            out.push(cmd("sketch.create", json!({"plane": "YZ", "offset": r4(x0 - e), "name": n("Scoops and labels")})));
+            let name = if i == 0 { n("Scoops and labels") } else { n(&format!("Scoops and labels {}", i + 1)) };
+            let (xa, xb) = (col_x(c0, e), col_x(c1, e));
+            out.push(cmd("sketch.create", json!({"plane": "YZ", "offset": r4(xa), "name": name})));
             out.extend(profiles);
             out.push(cmd("sketch.finish", json!({})));
-            out.push(extrude(&n("Scoops and labels"), iw + 2.0 * e, Op::Join(b), None, "positive"));
-            // their ends poke out a little through the rounded corners of the wall: trim the bin
-            // back to its outline there (a shaped bin's once, after the dividers)
-            if o.leave_out.is_empty() {
-                trim_to_outline(&mut out, o, &n("Scoops trim"), floor - 2.0 * e, lip_top - floor + 4.0 * e);
-            }
+            out.push(extrude(&name, xb - xa, Op::Join(b), None, "positive"));
+        }
+        // their ends poke out a little through the rounded corners of the wall: trim the bin
+        // back to its outline there (once, after the dividers, when more reaches past it)
+        let late_trim = trim || !o.leave_out.is_empty();
+        if scooped && !late_trim {
+            trim_to_outline(&mut out, o, &n("Scoops trim"), floor - 2.0 * e, lip_top - floor + 4.0 * e);
         }
 
         // Dividers from the floor to just under the lip support, after the scoops: they cut
-        // across them.
-        for k in 1..=o.div_x {
+        // across them. Only between different compartments: a divider stops where a
+        // compartment reaches across its line.
+        let owner = |c: u32, r: u32| comps.iter().position(|q| (q.c0..q.c1).contains(&c) && (q.r0..q.r1).contains(&r));
+        let runs_along = |n: u32, apart: &dyn Fn(u32) -> bool| {
+            let mut v: Vec<(u32, u32)> = Vec::new();
+            for i in 0..n {
+                if apart(i) {
+                    match v.last_mut() {
+                        Some(last) if last.1 == i => last.1 = i + 1,
+                        _ => v.push((i, i + 1)),
+                    }
+                }
+            }
+            v
+        };
+        let mut divided = false;
+        for k in 1..cols {
             let x = o.divider_x(k) - DIVIDER / 2.0;
-            out.push(cmd("solid.box", json!({"corner": [r4(x), r4(y0), floor], "length": DIVIDER, "width": r4(id),
-                "height": r4(z - floor), "operation": "join", "targets": [b]})));
-            keep.push([x, y0 - 5.0, x + DIVIDER, y0 + id + 5.0]);
+            for (ra, rb) in runs_along(rows, &|r| owner(k - 1, r) != owner(k, r)) {
+                let (ya, yb) = (row_y(ra), row_y(rb));
+                out.push(cmd("solid.box", json!({"corner": [r4(x), r4(ya), floor], "length": DIVIDER, "width": r4(yb - ya),
+                    "height": r4(z - floor), "operation": "join", "targets": [b]})));
+                keep.push([x, ya - 5.0, x + DIVIDER, yb + 5.0]);
+                divided = true;
+            }
         }
-        for k in 1..=o.div_y {
-            let y = y0 + id * k as f64 / (o.div_y + 1) as f64 - DIVIDER / 2.0;
-            out.push(cmd("solid.box", json!({"corner": [r4(x0), r4(y), floor], "length": r4(iw), "width": DIVIDER,
-                "height": r4(z - floor), "operation": "join", "targets": [b]})));
-            keep.push([x0 - 5.0, y, x0 + iw + 5.0, y + DIVIDER]);
+        for k in 1..rows {
+            let y = row_y(k) - DIVIDER / 2.0;
+            for (ca, cb) in runs_along(cols, &|c| owner(c, k - 1) != owner(c, k)) {
+                let (xa, xb) = (col_x(ca, 0.0), col_x(cb, 0.0));
+                out.push(cmd("solid.box", json!({"corner": [r4(xa), r4(y), floor], "length": r4(xb - xa), "width": DIVIDER,
+                    "height": r4(z - floor), "operation": "join", "targets": [b]})));
+                keep.push([col_x(ca, 5.0), y, col_x(cb, 5.0), y + DIVIDER]);
+                divided = true;
+            }
         }
-        // a shaped bin's scoops, label tabs and dividers reach across its cells left out too
-        if !o.leave_out.is_empty() && (scooped || o.div_x + o.div_y > 0) {
+        // a shaped bin's scoops, label tabs and dividers reach across its cells left out too, and
+        // a raised floor's corners into the rounded corners of the wall
+        if late_trim && (scooped || divided || trim) {
             trim_to_outline(&mut out, o, &n("Shape trim"), floor - 2.0 * e, lip_top.max(z) - floor + 4.0 * e);
         }
     }
@@ -1141,7 +1247,7 @@ mod tests {
     fn bin(nx: u32, ny: u32, units: u32) -> BinOptions {
         BinOptions { nx, ny, pitch: [PITCH; 2], units, sized_units: units, magnets: true, magnet: MAGNET, screws: false, div_x: 1, div_y: 0, lip: true, solid: false, eco: false, fill: 0.0, scoop: 0.0, scoop_auto: false, label: false, label_w: LABEL_W, sticker: false,
             label_text: vec![], text_size: 0.0, text_height: 0.4, flush: false, outline: false, icon: None, font: String::new(), filler: [0.0; 4], wall: 0.0,
-                     origin: [0.0, 0.0], name: "Bin".into(), lid: Lid::None, lid_fit: LID_FIT, leave_out: vec![] }
+                     origin: [0.0, 0.0], name: "Bin".into(), lid: Lid::None, lid_fit: LID_FIT, leave_out: vec![], comps: vec![] }
     }
 
     fn circles(c: &[Value]) -> Vec<(f64, f64)> {
