@@ -1,0 +1,41 @@
+# Gridfinity for SolidCraft
+
+Make [Gridfinity](https://gridfinity.xyz) bins, lids, baseplates and whole drawer layouts in
+SolidCraft. Fill in a form and press Run: the result is ordinary SolidCraft features in one folder in
+the History bar, one undo step, and it keeps working without the plugin.
+
+## Bins
+
+- Any size from 1 × 1 cells, height in 7 mm units, with the Gridfinity feet and stacking lip.
+- **Shaped bins**: leave cells out for an L, T, U or tetris shape. The walls, lip, inside and lid
+  follow the shape.
+- Hollow, **eco** (0.8 mm walls and hollow feet, much less filament) or **solid** (to cut your own
+  holders into), and any wall thickness from 0.4 to 5 mm.
+- Dividers both ways, a **scoop** along the front of each compartment and a **label tab** for a
+  sticker or for **printed text** (raised or flush, in any installed font, as its own body for a
+  second colour).
+- **Lids**: flat, or stackable with a baseplate grid on top so the next bin locks onto it.
+- Magnet holes (size of your choice) and screw holes, fillers that reach over a baseplate's filler,
+  and the real outside size in the name and under Height in the form.
+- **Edit bin**: click a bin and the form fills in with its settings; change what you want.
+
+## Baseplates and drawers
+
+- Baseplates with a solid or open bottom, magnet and screw holes, fillers, half cells in the
+  leftover space and cells left out for spaces that aren't rectangles.
+- **Drawer plates**: give the inside of the drawer (or click its floor) and the size of your print
+  bed. The plate is split into pieces that fit, joined with dovetail tabs, and comes with a drawing
+  of the layout.
+- Full 42 mm grid, half grid (21 mm) or a custom cell size.
+
+## In SolidCraft
+
+- Buttons in the ribbon and a **Gridfinity workspace** of its own.
+- The **Gridfinity panel** lists the parts in the design, makes common parts in one click and
+  leaves cells out of a plate by clicking them.
+- Live preview while you fill in the form (without the holes, so it keeps up).
+- Every size the form allows is built in one run; big parts take a while and can be cancelled.
+
+Needs SolidCraft 0.52.0 or newer. Older SolidCraft versions: see the releases on GitHub.
+
+Source, documentation and issues: https://github.com/tharje/gridfinity-solidcraft

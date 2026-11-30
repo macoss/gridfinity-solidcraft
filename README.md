@@ -5,7 +5,7 @@ A [SolidCraft](https://github.com/tangency-labs/solidcraft) plugin that makes
 are split to fit your printer. The result is ordinary SolidCraft features:
 one undo step, editable afterwards, and they keep working without the plugin.
 
-![A 3×2×6 bin with dividers](docs/images/bin-3x2x6.png)
+![Bins on a baseplate: an L-shaped bin with label text, a two-compartment bin, an eco bin and a bin with its stackable lid](docs/images/workshop-cover.png)
 
 | Underside: feet with magnet and screw holes | 4×3 baseplate with magnet holes |
 |---|---|
@@ -98,7 +98,11 @@ one undo step, editable afterwards, and they keep working without the plugin.
   cells left must hang together along their sides, with no hole in the middle, and a shaped bin has
   no filler. **Edit bin** shows and changes the cells (`-` leaves none out).
 
-  ![An L-shaped bin with dividers, label text and its stackable lid](docs/images/bin-shape-l.png)
+  | L, T, S and U | An L with dividers, label text and its stackable lid |
+  |---|---|
+  | ![Shaped bins](docs/images/bin-shapes.png) | ![An L-shaped bin](docs/images/bin-shape-l.png) |
+
+  ![The bin form with Leave out cells](docs/images/dialog-bin-shape.png)
 - **Wall thickness** (`inside_wall`, 0.4–5 mm; 0: the standard 0.95 mm, or 0.8 mm on eco bins):
   thicker or thinner walls. They grow inward, so the outside, the feet and the stacking lip stay
   the same, and the inside, dividers, scoops and label tabs move in with them. A wall thicker than

@@ -6,8 +6,8 @@
   "version": "1.8.0",
   "licence": "MIT",
   "min_app_version": "0.52.0",
-  "summary": "Gridfinity bins, lids, baseplates and drawer plates split to fit your printer, as editable SolidCraft features.",
-  "description": "Bins (hollow, eco or solid) with dividers, scoops, label tabs and text, magnet and screw holes; flat or stackable lids; baseplates; drawer plates.",
+  "summary": "Gridfinity bins (also L, T and U shapes), lids, baseplates and drawer plates split to fit your printer, as editable SolidCraft features.",
+  "description": "WORKSHOP.md",
   "category": "generators",
   "tags": [
     "gridfinity",
@@ -33,15 +33,23 @@
       "role": "package"
     },
     {
-      "path": "docs/images/bin-3x2x6.png",
+      "path": "docs/images/workshop-cover.png",
       "role": "image"
     },
     {
-      "path": "docs/images/bin-lids.png",
+      "path": "docs/images/bin-shapes.png",
       "role": "image"
     },
     {
-      "path": "docs/images/dialog-edit.png",
+      "path": "docs/images/drawer-pieces.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/workspace.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/dialog-bin-shape.png",
       "role": "image"
     }
   ]
