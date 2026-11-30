@@ -236,7 +236,14 @@ pub fn parse_bin(params: &Value) -> Result<BinOptions, String> {
             _ => return Err("Lid must be \"None\", \"Flat\" or \"Stackable\"".into()),
         },
         lid_fit: get_mm(p, "lid_fit", geometry::LID_FIT, 0.0, 0.5)?,
+        leave_out: get_leave_out(p, nx, ny, "bin")?,
     };
+    if !o.leave_out.is_empty() {
+        if o.filler.iter().any(|&f| f > 0.0) {
+            return Err("A bin with cells left out has no filler: set the fillers to 0, or leave no cells out.".into());
+        }
+        geometry::cell_outline(nx, ny, &o.leave_out)?;
+    }
     if o.lid != Lid::None && !lip {
         return Err("A lid sits in the stacking lip: turn Stacking lip on, or choose Lid \"None\".".into());
     }
@@ -300,9 +307,14 @@ fn check_label_text(o: &mut BinOptions) -> Result<(), String> {
             back row first, left to right (Dividers across X and Y make more compartments).",
             o.label_text.len(), if n == 1 { "" } else { "s" }));
     }
-    for (t, &(_, _, w, d)) in o.label_text.iter().zip(&areas) {
+    for (i, (t, &(x, y, w, d))) in o.label_text.iter().zip(&areas).enumerate() {
         if t.is_empty() {
             continue;
+        }
+        // a shaped bin: the tab must be there for its whole width
+        if [x - w / 2.0, x, x + w / 2.0].iter().any(|&px| o.left_out_at(px, y)) {
+            return Err(format!("Label \"{t}\" is for compartment {} (from the back, left to right), and its label tab \
+                reaches over a cell left out: leave that label empty (write ;; for it), or use more dividers.", i + 1));
         }
         let h = label_size(o, t, w, d);
         if d / text_depth(t) < 2.0 {
@@ -407,23 +419,28 @@ pub fn parse_baseplate(params: &Value) -> Result<BaseplateOptions, String> {
         half_cells: get_leftover(p)?,
         origin: get_origin(p)?,
         name: get_name(p, &format!("Gridfinity{half} baseplate{frame} {nx}x{ny}"))?,
-        leave_out: get_leave_out(p, nx, ny)?,
+        leave_out: get_leave_out(p, nx, ny, "plate")?,
     })
 }
 
+/// Cells as `leave_out` writes them: "3-1, 3-2".
+pub fn cells_text(cells: &[[u32; 2]]) -> String {
+    cells.iter().map(|[c, r]| format!("{c}-{r}")).collect::<Vec<_>>().join(", ")
+}
+
 /// `leave_out`: cells as "column-row", from 1 at the front left, separated by commas or spaces.
-fn get_leave_out(p: &Map<String, Value>, nx: u32, ny: u32) -> Result<Vec<[u32; 2]>, String> {
+fn get_leave_out(p: &Map<String, Value>, nx: u32, ny: u32, what: &str) -> Result<Vec<[u32; 2]>, String> {
     let text = match p.get("leave_out") {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::String(s)) => s.clone(),
         Some(_) => return Err("leave_out must be text such as \"1-1, 3-2\"".into()),
     };
     let mut cells: Vec<[u32; 2]> = Vec::new();
-    for t in text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|t| !t.is_empty()) {
+    for t in text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|t| !t.is_empty() && *t != "-") {
         let cell = t.split_once(['-', 'x', 'X', '/']).and_then(|(c, r)| Some([c.trim().parse::<u32>().ok()?, r.trim().parse::<u32>().ok()?]))
             .ok_or(format!("Leave out cells: \"{t}\" is not a cell; write column-row, such as 1-1 or 3-2"))?;
         if cell[0] < 1 || cell[0] > nx || cell[1] < 1 || cell[1] > ny {
-            return Err(format!("Leave out cells: {t} is outside the plate, which is {nx} x {ny} cells"));
+            return Err(format!("Leave out cells: {t} is outside the {what}, which is {nx} x {ny} cells"));
         }
         if !cells.contains(&cell) {
             cells.push(cell);
@@ -567,7 +584,7 @@ pub fn parse_drawer(params: &Value) -> Result<DrawerOptions, String> {
         gap: if picked_floor(params).is_some() || p.get("floor_outline").is_some_and(|v| v.is_array()) { 0.0 } else { LAYOUT_GAP },
         name: get_name(p, &format!("Gridfinity{half} drawer {}x{}", drawer[0], drawer[1]))?,
         piece,
-        leave_out: get_leave_out(p, u32::MAX, u32::MAX)?,
+        leave_out: get_leave_out(p, u32::MAX, u32::MAX, "drawer")?,
         outline: p.get("floor_outline").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|s| {
             let pt = |q: &Value| Some([q.get(0)?.as_f64()?, q.get(1)?.as_f64()?]);
             Some([pt(s.get(0)?)?, pt(s.get(1)?)?])
@@ -914,6 +931,12 @@ pub fn apply_edits(params: &Value, edits: &Value) -> Value {
     if let Some(v) = edits.get("inside_label_text_height").and_then(|v| v.as_f64()).filter(|&v| v > 0.0) {
         p["inside_label_text_height"] = json!(v);
     }
+    // cells left out: as given, "-" for none, empty keeps the bin's
+    match edits.get("leave_out").and_then(|v| v.as_str()).map(str::trim) {
+        Some("-") => p["leave_out"] = json!(""),
+        Some(t) if !t.is_empty() => p["leave_out"] = json!(t),
+        _ => {}
+    }
     match edits.get("inside_label_text_font").and_then(|v| v.as_str()).map(str::trim) {
         Some("-") => p["inside_label_text_font"] = json!(""),
         Some(f) if !f.is_empty() => p["inside_label_text_font"] = json!(f),
@@ -946,7 +969,7 @@ pub const KEEP: &str = "Keep";
 
 /// The `edit` fields as they are before a bin is picked: every one keeps what the bin has.
 pub fn edit_keep_fields() -> Value {
-    json!({"cells_x": 0, "cells_y": 0, "height": 0, "dividers_x": -1, "dividers_y": -1, "inside": KEEP,
+    json!({"cells_x": 0, "cells_y": 0, "height": 0, "leave_out": "", "dividers_x": -1, "dividers_y": -1, "inside": KEEP,
            "inside_scoop": KEEP, "inside_scoop_radius": 0, "inside_label_tab": KEEP, "inside_label_tab_width": 0,
            "inside_label_text": "", "inside_label_text_style": KEEP, "inside_label_text_size": -1,
            "inside_label_text_height": 0, "inside_label_text_font": "", "holes_magnet": KEEP, "magnet_diameter": 0,
@@ -986,7 +1009,9 @@ pub fn edit_fields(params: &Value) -> Result<Value, String> {
     let o = parse_bin(params)?;
     let yes_no = |b: bool| if b { "Yes" } else { "No" };
     Ok(json!({
-        "cells_x": o.nx, "cells_y": o.ny, "height": o.units, "dividers_x": o.div_x, "dividers_y": o.div_y,
+        "cells_x": o.nx, "cells_y": o.ny, "height": o.units,
+        "leave_out": if o.leave_out.is_empty() { "-".to_string() } else { cells_text(&o.leave_out) },
+        "dividers_x": o.div_x, "dividers_y": o.div_y,
         "inside": if o.solid { "Solid (for custom cutouts)" } else if o.eco { "Eco (thin walls, hollow feet)" } else { "Hollow" },
         "inside_scoop": if o.scoop_auto { "Auto" } else if o.scoop > 0.0 { "Custom" } else { "None" },
         "inside_scoop_radius": o.scoop,
@@ -2227,6 +2252,52 @@ mod tests {
         assert!(plan("bin", &json!({"lid": "Lid"})).is_err());
         let (_, none) = plan("bin", &json!({})).unwrap();
         assert!(!none.iter().any(|v| v["params"]["body_name"].as_str().is_some_and(|b| b.ends_with(" Lid"))));
+    }
+
+    #[test]
+    fn shaped_bins() {
+        // an L: 2 x 2 without the back right cell
+        let l = parse_bin(&json!({"width": 2, "depth": 2, "leave_out": "2-2"})).unwrap();
+        assert_eq!(l.leave_out, vec![[2, 2]]);
+        let corners = geometry::cell_outline(2, 2, &l.leave_out).unwrap();
+        assert_eq!(corners, vec![([0, 0], true), ([2, 0], true), ([2, 1], true), ([1, 1], false), ([1, 2], true), ([0, 2], true)]);
+        let (_, c) = plan("bin", &json!({"width": 2, "depth": 2, "leave_out": "2-2"})).unwrap();
+        // the body's outline: GAP / 2 in from the cells, outer corners rounded as the feet, the inner one by 0.25
+        let body = c.iter().position(|v| v["params"]["name"].as_str().is_some_and(|n| n.ends_with(" Body"))).unwrap();
+        assert_eq!(c[body + 1]["params"]["points"], json!([[0.25, 0.25], [83.75, 0.25], [83.75, 41.75], [41.75, 41.75], [41.75, 83.75], [0.25, 83.75]]));
+        assert_eq!(c[body + 2]["params"], json!({"points": ["l1.start", "l1.end", "l2.end", "l4.end", "l5.end"], "radius": 3.75}));
+        assert_eq!(c[body + 3]["params"], json!({"points": ["l3.end"], "radius": 0.25}));
+        // no feet under the cell left out
+        assert!(c.iter().any(|v| v["params"]["name"].as_str().is_some_and(|n| n.ends_with(" Cells left out"))));
+        // T, S and U shapes, with everything on
+        for (w, d, out) in [(3, 2, "1-1, 3-1"), (3, 2, "1-1, 3-2"), (3, 2, "2-2"), (3, 3, "2-2, 2-3")] {
+            let p = json!({"width": w, "depth": d, "leave_out": out, "holes_magnet": true, "dividers_x": 2, "inside_scoop": "Auto",
+                "inside_label_tab": "For sticker", "lid": "Stackable"});
+            assert!(plan("bin", &p).is_ok(), "{p}");
+            let mut eco = p.clone();
+            eco["inside"] = json!("Eco (thin walls, hollow feet)");
+            assert!(plan("bin", &eco).is_ok(), "{eco}");
+        }
+        // what has no single outline, or no room for it
+        let e = |p: Value| parse_bin(&p).unwrap_err();
+        assert!(e(json!({"width": 2, "depth": 2, "leave_out": "1-2, 2-1"})).contains("only at a corner"));
+        assert!(e(json!({"width": 3, "depth": 3, "leave_out": "2-2"})).contains("no hole"));
+        assert!(e(json!({"width": 3, "depth": 1, "leave_out": "2-1"})).contains("hang together"));
+        assert!(e(json!({"width": 2, "depth": 1, "leave_out": "1-1, 2-1"})).contains("no cells"));
+        assert!(e(json!({"width": 2, "depth": 2, "leave_out": "3-1"})).contains("outside the bin"));
+        assert!(e(json!({"width": 2, "depth": 2, "leave_out": "2-2", "filler_left": 5})).contains("no filler"));
+        // a label over a cell left out: say which
+        let t = json!({"width": 2, "depth": 2, "dividers_x": 1, "leave_out": "2-2", "inside_label_text": "A; B"});
+        assert!(e(t.clone()).contains("compartment 2"));
+        let mut ok = t.clone();
+        ok["inside_label_text"] = json!("A;");
+        assert!(parse_bin(&ok).is_ok());
+        // Edit bin shows the cells and keeps them
+        let f = edit_fields(&json!({"width": 2, "depth": 2, "leave_out": "2-2"})).unwrap();
+        assert_eq!(f["leave_out"], "2-2");
+        assert_eq!(edit_fields(&json!({})).unwrap()["leave_out"], "-");
+        assert_eq!(apply_edits(&json!({"leave_out": "2-2"}), &json!({"leave_out": ""}))["leave_out"], "2-2");
+        assert_eq!(apply_edits(&json!({"leave_out": "2-2"}), &json!({"leave_out": "-"}))["leave_out"], "");
     }
 
     #[test]

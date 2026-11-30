@@ -109,6 +109,9 @@ pub struct BinOptions {
     pub lid: Lid,
     /// The room between the lid's plug and the stacking lip, on each side (mm): less holds tighter.
     pub lid_fit: f64,
+    /// Cells left out, column-row from 1 at the front left, for an L, T or other shape: the walls,
+    /// lip, inside and lid follow the cells that are left (no filler with these).
+    pub leave_out: Vec<[u32; 2]>,
 }
 
 /// A bin's lid: none, flat on top, or with a stacking lip on top, so another bin stands on it.
@@ -152,7 +155,112 @@ fn inside_top(units: u32, lip: bool, wall: f64) -> f64 {
     if lip { height - LIP_SUPPORT - (LIP.0 + LIP.2 - wall).max(0.0) } else { height }
 }
 
+/// The outline of a shape made of grid cells (`nx` x `ny`, without `leave_out`), in cell units:
+/// its corners in order, anticlockwise seen from above, each with whether it is convex. Refuses
+/// cells that hang together only at a corner, cells cut off from the others and a shape with a
+/// hole in it: none of those has one outline to follow.
+pub fn cell_outline(nx: u32, ny: u32, leave_out: &[[u32; 2]]) -> Result<Vec<([i64; 2], bool)>, String> {
+    let on = |c: i64, r: i64| c >= 0 && r >= 0 && c < nx as i64 && r < ny as i64 && !leave_out.contains(&[c as u32 + 1, r as u32 + 1]);
+    // every cell's edges, anticlockwise; an edge two cells share runs both ways and drops out
+    let mut next: std::collections::BTreeMap<[i64; 2], Vec<[i64; 2]>> = Default::default();
+    let mut count = 0;
+    for c in 0..nx as i64 {
+        for r in 0..ny as i64 {
+            if !on(c, r) {
+                continue;
+            }
+            for (side, a, b) in [((0, -1), [c, r], [c + 1, r]), ((1, 0), [c + 1, r], [c + 1, r + 1]),
+                                 ((0, 1), [c + 1, r + 1], [c, r + 1]), ((-1, 0), [c, r + 1], [c, r])] {
+                if !on(c + side.0, r + side.1) {
+                    next.entry(a).or_default().push(b);
+                    count += 1;
+                }
+            }
+        }
+    }
+    if next.values().any(|v| v.len() > 1) {
+        return Err("Leave out cells: two cells of the bin would touch only at a corner; leave out one more, or one fewer".into());
+    }
+    let start = *next.keys().next().ok_or("Leave out cells: that leaves no cells")?;
+    let mut loop_pts = vec![start];
+    let mut at = next[&start][0];
+    while at != start {
+        loop_pts.push(at);
+        at = next[&at][0];
+    }
+    if loop_pts.len() != count {
+        return Err("Leave out cells: the cells left must hang together, with no hole in the middle; \
+            leave out cells along the edge".into());
+    }
+    // keep the corners only, with which way each turns
+    let n = loop_pts.len();
+    let mut corners = Vec::new();
+    for i in 0..n {
+        let (p, q, r) = (loop_pts[(i + n - 1) % n], loop_pts[i], loop_pts[(i + 1) % n]);
+        let (din, dout) = ([q[0] - p[0], q[1] - p[1]], [r[0] - q[0], r[1] - q[1]]);
+        let cross = din[0] * dout[1] - din[1] * dout[0];
+        if cross != 0 {
+            corners.push((q, cross > 0));
+        }
+    }
+    Ok(corners)
+}
+
+/// The sketch items for a shape's outline (see `cell_outline`), the cells' edges moved in by
+/// `inset`: a closed line, its convex corners rounded to `r_out` and its inner ones to `r_in`. It
+/// must come first in its sketch: the corners are named by the line's points (`l1.start`, ...).
+pub(crate) fn shape_items(corners: &[([i64; 2], bool)], corner: [f64; 2], pitch: [f64; 2], inset: f64, r_out: f64, r_in: f64) -> Vec<Value> {
+    let n = corners.len();
+    let pt = |i: usize| {
+        let ([c, r], _) = corners[i % n];
+        [corner[0] + pitch[0] * c as f64, corner[1] + pitch[1] * r as f64]
+    };
+    let mut pts = Vec::new();
+    for i in 0..n {
+        let (p, q, r) = (pt(i + n - 1), pt(i), pt(i + 1));
+        let unit = |a: [f64; 2], b: [f64; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.hypot(dy);
+            [dx / l, dy / l]
+        };
+        let (din, dout) = (unit(p, q), unit(q, r));
+        // the inside is on the left of each edge: move the corner in along both edges' normals
+        pts.push(json!([r4(q[0] + inset * (-din[1] - dout[1])), r4(q[1] + inset * (din[0] + dout[0]))]));
+    }
+    let id = |i: usize| if i == 0 { "l1.start".to_string() } else { format!("l{i}.end") };
+    let (convex, inner): (Vec<usize>, Vec<usize>) = (0..n).partition(|&i| corners[i].1);
+    let mut v = vec![cmd("sketch.line", json!({"points": pts, "closed": true}))];
+    for (list, r) in [(convex, r_out), (inner, r_in)] {
+        if !list.is_empty() && r > 0.0 {
+            v.push(cmd("sketch.fillet", json!({"points": list.iter().map(|&i| id(i)).collect::<Vec<_>>(), "radius": r4(r)})));
+        }
+    }
+    v
+}
+
 impl BinOptions {
+    /// The bin's outline `inset` in from its outside, as sketch items, moved `dx` along X (for
+    /// the lid beside it): a rounded rectangle, or the shape the cells left make. Corners on the
+    /// outside are rounded as the feet are, less the inset; inner corners by GAP / 2 + the inset,
+    /// so the walls keep their thickness around them.
+    pub(crate) fn shape(&self, inset: f64, dx: f64) -> Vec<Value> {
+        let r_out = (FOOT_TOP_R - inset).max(0.2);
+        if self.leave_out.is_empty() {
+            let (cx, cy, w, d) = self.outline();
+            return vec![rrect(cx + dx, cy, w - 2.0 * inset, d - 2.0 * inset, r_out)];
+        }
+        let corners = cell_outline(self.nx, self.ny, &self.leave_out).expect("checked when parsed");
+        let g = self.grid_corner();
+        shape_items(&corners, [g[0] + dx, g[1]], self.pitch, GAP / 2.0 + inset, r_out, GAP / 2.0 + inset)
+    }
+
+    /// Whether the point (x, y) lies in one of the cells left out.
+    pub(crate) fn left_out_at(&self, x: f64, y: f64) -> bool {
+        let g = self.grid_corner();
+        let (c, r) = (((x - g[0]) / self.pitch[0]).floor(), ((y - g[1]) / self.pitch[1]).floor());
+        c >= 0.0 && r >= 0.0 && self.leave_out.contains(&[c as u32 + 1, r as u32 + 1])
+    }
+
     /// Whether the compartments get a scoop.
     pub fn has_scoop(&self) -> bool {
         self.scoop_auto || self.scoop > 0.0
@@ -473,7 +581,7 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
     let blk = Block { corner: grid, nx: o.nx, ny: o.ny, pitch };
     let (wall, floor) = (o.wall(), o.floor());
 
-    sketch(&mut out, foot_h, &n("Body"), vec![rrect(cx, cy, w, d, top)]);
+    sketch(&mut out, foot_h, &n("Body"), o.shape(0.0, 0.0));
     out.push(extrude(&n("Body"), block_top - foot_h, Op::New(b), None, ""));
 
     // Cavity and stacking lip, cut from the top down.
@@ -486,24 +594,24 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
         z = block_top;
         let d1 = LIP.2 - LIP_FLAT;
         let inset = LIP_FLAT;
-        sketch(&mut out, z, &n("Lip1"), vec![rrect(cx, cy, w - 2.0 * inset, d - 2.0 * inset, (top - inset).max(0.2))]);
+        sketch(&mut out, z, &n("Lip1"), o.shape(inset, 0.0));
         out.push(extrude(&n("Lip1"), d1, Op::Cut(b), Some(-45.0), "negative"));
         z -= d1;
         let inset = LIP.2;
-        sketch(&mut out, z, &n("Lip2"), vec![rrect(cx, cy, w - 2.0 * inset, d - 2.0 * inset, top - inset)]);
+        sketch(&mut out, z, &n("Lip2"), o.shape(inset, 0.0));
         out.push(extrude(&n("Lip2"), LIP.1, Op::Cut(b), None, "negative"));
         z -= LIP.1;
-        sketch(&mut out, z, &n("Lip3"), vec![rrect(cx, cy, w - 2.0 * inset, d - 2.0 * inset, top - inset)]);
+        sketch(&mut out, z, &n("Lip3"), o.shape(inset, 0.0));
         out.push(extrude(&n("Lip3"), LIP.0, Op::Cut(b), Some(-45.0), "negative"));
         z -= LIP.0;
         // Filled: the top is flat at the wall height, inside the lip.
         if pocket {
-            sketch(&mut out, z, &n("Support1"), vec![rrect(cx, cy, w - 2.0 * tip, d - 2.0 * tip, top - tip)]);
+            sketch(&mut out, z, &n("Support1"), o.shape(tip, 0.0));
             out.push(extrude(&n("Support1"), LIP_SUPPORT, Op::Cut(b), None, "negative"));
             z -= LIP_SUPPORT;
             let slope = tip - wall;
             if slope > 0.0 {
-                sketch(&mut out, z, &n("Support2"), vec![rrect(cx, cy, w - 2.0 * tip, d - 2.0 * tip, top - tip)]);
+                sketch(&mut out, z, &n("Support2"), o.shape(tip, 0.0));
                 out.push(extrude(&n("Support2"), slope, Op::Cut(b), Some(45.0), "negative"));
                 z -= slope;
             }
@@ -513,7 +621,7 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
     }
     if pocket {
         let bottom = if hollow { floor } else { o.fill };
-        sketch(&mut out, z, &n("Cavity"), vec![rrect(cx, cy, w - 2.0 * wall, d - 2.0 * wall, (top - wall).max(0.2))]);
+        sketch(&mut out, z, &n("Cavity"), o.shape(wall, 0.0));
         out.push(extrude(&n("Cavity"), z - bottom, Op::Cut(b), None, "negative"));
     }
     // Eco bins: where the feet stay solid under the floor, so dividers and scoops stand on
@@ -597,21 +705,17 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
                 profiles.push(cmd("sketch.line", json!({"points": pts, "closed": true})));
             }
         }
-        if !profiles.is_empty() {
+        let scooped = !profiles.is_empty();
+        if scooped {
             out.push(cmd("sketch.create", json!({"plane": "YZ", "offset": r4(x0 - e), "name": n("Scoops and labels")})));
             out.extend(profiles);
             out.push(cmd("sketch.finish", json!({})));
             out.push(extrude(&n("Scoops and labels"), iw + 2.0 * e, Op::Join(b), None, "positive"));
             // their ends poke out a little through the rounded corners of the wall: trim the bin
-            // back to its outline there
-            let trim = n("Scoops trim");
-            sketch(&mut out, floor - 2.0 * e, &trim, vec![
-                rrect(cx, cy, w, d, top),
-                cmd("sketch.rectangle.two_point", json!({"p0": [r4(cx - w / 2.0 - 5.0), r4(cy - d / 2.0 - 5.0)], "p1": [r4(cx + w / 2.0 + 5.0), r4(cy + d / 2.0 + 5.0)]})),
-            ]);
-            let mut cut = extrude(&trim, lip_top - floor + 4.0 * e, Op::Cut(b), None, "positive");
-            cut["params"]["profiles"] = json!([{"point": [r4(cx - w / 2.0 - 2.5), r4(cy)]}]);
-            out.push(cut);
+            // back to its outline there (a shaped bin's once, after the dividers)
+            if o.leave_out.is_empty() {
+                trim_to_outline(&mut out, o, &n("Scoops trim"), floor - 2.0 * e, lip_top - floor + 4.0 * e);
+            }
         }
 
         // Dividers from the floor to just under the lip support, after the scoops: they cut
@@ -628,7 +732,10 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
                 "height": r4(z - floor), "operation": "join", "targets": [b]})));
             keep.push([x0 - 5.0, y, x0 + iw + 5.0, y + DIVIDER]);
         }
-
+        // a shaped bin's scoops, label tabs and dividers reach across its cells left out too
+        if !o.leave_out.is_empty() && (scooped || o.div_x + o.div_y > 0) {
+            trim_to_outline(&mut out, o, &n("Shape trim"), floor - 2.0 * e, lip_top.max(z) - floor + 4.0 * e);
+        }
     }
 
     // Screw holes reach above the feet into the block: that part is cut now, while it is simple.
@@ -689,6 +796,15 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
         }
     }
     out.push(cmd("solid.combine", json!({"target": b, "tools": feet, "operation": "join"})));
+    // a shaped bin: no feet under the cells left out
+    if !o.leave_out.is_empty() {
+        let rects = o.leave_out.iter().map(|&[c, r]| {
+            let (x, y) = (grid[0] + px * (c - 1) as f64, grid[1] + py * (r - 1) as f64);
+            cmd("sketch.rectangle.two_point", json!({"p0": [r4(x), r4(y)], "p1": [r4(x + px), r4(y + py)]}))
+        }).collect();
+        sketch(&mut out, -1.0, &n("Cells left out"), rects);
+        out.push(extrude(&n("Cells left out"), foot_h + 1.0, Op::Cut(b), None, "positive"));
+    }
 
     if o.eco {
         // Hollow feet: the room inside each foot, ECO_WALL in from its outside and up through the
@@ -745,12 +861,10 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
         }
         // a wall thicker than the feet's shell stands on solid feet: the pockets stop at its inside
         if wall > ECO_WALL {
-            let (iw, id) = (w - 2.0 * wall, d - 2.0 * wall);
             let edge = n("Solid edge");
-            sketch(&mut out, -1.0, &edge, vec![
-                rrect(cx, cy, iw, id, (top - wall).max(0.2)),
-                cmd("sketch.rectangle.two_point", json!({"p0": [r4(cx - w / 2.0 - 5.0), r4(cy - d / 2.0 - 5.0)], "p1": [r4(cx + w / 2.0 + 5.0), r4(cy + d / 2.0 + 5.0)]})),
-            ]);
+            let mut items = o.shape(wall, 0.0);
+            items.push(cmd("sketch.rectangle.two_point", json!({"p0": [r4(cx - w / 2.0 - 5.0), r4(cy - d / 2.0 - 5.0)], "p1": [r4(cx + w / 2.0 + 5.0), r4(cy + d / 2.0 + 5.0)]})));
+            sketch(&mut out, -1.0, &edge, items);
             let mut cut = extrude(&edge, floor + 2.0, Op::Cut(&pocket), None, "positive");
             cut["params"]["targets"] = pockets.clone();
             cut["params"]["profiles"] = json!([{"point": [r4(cx - w / 2.0 - 2.5), r4(cy)]}]);
@@ -810,6 +924,18 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
     out
 }
 
+/// Cut away what reaches out past the bin's outline, from `z` up `h`: the room between the
+/// outline and a rectangle around it.
+fn trim_to_outline(out: &mut Vec<Value>, o: &BinOptions, name: &str, z: f64, h: f64) {
+    let (cx, cy, w, d) = o.outline();
+    let mut items = o.shape(0.0, 0.0);
+    items.push(cmd("sketch.rectangle.two_point", json!({"p0": [r4(cx - w / 2.0 - 5.0), r4(cy - d / 2.0 - 5.0)], "p1": [r4(cx + w / 2.0 + 5.0), r4(cy + d / 2.0 + 5.0)]})));
+    sketch(out, z, name, items);
+    let mut cut = extrude(name, h, Op::Cut(&o.name), None, "positive");
+    cut["params"]["profiles"] = json!([{"point": [r4(cx - w / 2.0 - 2.5), r4(cy)]}]);
+    out.push(cut);
+}
+
 /// The lid, beside the bin as it prints: a plug shaped like the inside of the stacking lip,
 /// `lid_fit` smaller on each side, so it sits in the lip and holds by friction, and a plate that
 /// rests on the top of the lip. Every slope is 45° or steeper, so it prints without supports. A
@@ -818,30 +944,28 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
 fn lid_commands(out: &mut Vec<Value>, o: &BinOptions) {
     let lid = format!("{} Lid", o.name);
     let n = |s: &str| format!("{lid} {s}");
-    let (bx, cy, w, d) = o.outline();
-    let cx = bx + w + LID_GAP;
-    let top = FOOT_TOP_R;
+    let w = o.outline().2;
     let f = o.lid_fit;
-    let at = |inset: f64| rrect(cx, cy, w - 2.0 * inset, d - 2.0 * inset, (top - inset).max(0.2));
+    let at = |inset: f64| o.shape(inset, w + LID_GAP);
     // the lip from its top down: 45° in to LIP.2, straight down LIP.1, 45° in by LIP.0
     let (slope, straight, low) = (LIP.2 - LIP_FLAT, LIP.1, LIP.0);
     let plug = low + straight + slope;
     // the plug from the plate out, each part sketched where it starts
     let plug_from = |out: &mut Vec<Value>, z0: f64, dir: &str, first: Op| {
         let s = if dir == "positive" { 1.0 } else { -1.0 };
-        sketch(out, z0, &n("Plug1"), vec![at(LIP_FLAT + f)]);
+        sketch(out, z0, &n("Plug1"), at(LIP_FLAT + f));
         out.push(extrude(&n("Plug1"), slope, first, Some(-45.0), dir));
-        sketch(out, z0 + s * slope, &n("Plug2"), vec![at(LIP.2 + f)]);
+        sketch(out, z0 + s * slope, &n("Plug2"), at(LIP.2 + f));
         out.push(extrude(&n("Plug2"), straight, Op::Join(&lid), None, dir));
-        sketch(out, z0 + s * (slope + straight), &n("Plug3"), vec![at(LIP.2 + f)]);
+        sketch(out, z0 + s * (slope + straight), &n("Plug3"), at(LIP.2 + f));
         out.push(extrude(&n("Plug3"), low, Op::Join(&lid), Some(-45.0), dir));
     };
     if o.lid == Lid::Flat {
-        sketch(out, 0.0, &n("Plate"), vec![at(0.0)]);
+        sketch(out, 0.0, &n("Plate"), at(0.0));
         out.push(extrude(&n("Plate"), LID_PLATE, Op::New(&lid), None, "positive"));
         plug_from(out, LID_PLATE, "positive", Op::Join(&lid));
         // hollow: a ring LID_RING thick at the plug's tip
-        sketch(out, LID_PLATE, &n("Hollow"), vec![at(LIP.0 + LIP.2 + f + LID_RING)]);
+        sketch(out, LID_PLATE, &n("Hollow"), at(LIP.0 + LIP.2 + f + LID_RING));
         out.push(extrude(&n("Hollow"), plug + 0.1, Op::Cut(&lid), None, "positive"));
         return;
     }
@@ -853,7 +977,7 @@ fn lid_commands(out: &mut Vec<Value>, o: &BinOptions) {
     let rim = PLATE_RIM;
     let depth = pa + pm + pc - rim;
     let drop = GAP / 2.0 - rim + LID_GRID_WALL;
-    sketch(out, plug, &n("Plate"), vec![at(0.0)]);
+    sketch(out, plug, &n("Plate"), at(0.0));
     out.push(extrude(&n("Plate"), LID_PLATE + depth - drop, Op::Join(&lid), None, "positive"));
     let grid = o.grid_corner();
     let cells = Block { corner: [grid[0] + w + LID_GAP, grid[1]], nx: o.nx, ny: o.ny, pitch: o.pitch };
@@ -971,7 +1095,7 @@ mod tests {
     fn bin(nx: u32, ny: u32, units: u32) -> BinOptions {
         BinOptions { nx, ny, pitch: [PITCH; 2], units, sized_units: units, magnets: true, magnet: MAGNET, screws: false, div_x: 1, div_y: 0, lip: true, solid: false, eco: false, fill: 0.0, scoop: 0.0, scoop_auto: false, label: false, label_w: LABEL_W, sticker: false,
             label_text: vec![], text_size: 0.0, text_height: 0.4, flush: false, font: String::new(), filler: [0.0; 4], wall: 0.0,
-                     origin: [0.0, 0.0], name: "Bin".into(), lid: Lid::None, lid_fit: LID_FIT }
+                     origin: [0.0, 0.0], name: "Bin".into(), lid: Lid::None, lid_fit: LID_FIT, leave_out: vec![] }
     }
 
     fn circles(c: &[Value]) -> Vec<(f64, f64)> {

@@ -88,6 +88,17 @@ one undo step, editable afterwards, and they keep working without the plugin.
   on the baseplate: give a bin the baseplate's filler on the sides it shares, at the same corner,
   and it sits on the grid. The flat bottom is 4.75 mm above the print bed, so a wide filler needs
   support (support on build plate only).
+- **Shaped bins** (`leave_out`, "Leave out cells"): an L, T, U, S or other shape. Make the bin as
+  wide and deep as the whole shape and list the cells to leave out, column-row from 1 at the front
+  left, e.g. `2-2` for an L of 2 × 2 cells. The walls, the stacking lip, the inside and a lid follow
+  the cells that are left: outer corners are rounded like the feet, inner corners a little
+  (0.25 mm outside), and there are no feet under the cells left out. Dividers, scoops and label tabs
+  are laid out over the whole width and depth and stop at the walls, so a compartment may be cut off
+  by the shape; label text over a cell left out is refused (leave that label empty with `;;`). The
+  cells left must hang together along their sides, with no hole in the middle, and a shaped bin has
+  no filler. **Edit bin** shows and changes the cells (`-` leaves none out).
+
+  ![An L-shaped bin with dividers, label text and its stackable lid](docs/images/bin-shape-l.png)
 - **Wall thickness** (`inside_wall`, 0.4–5 mm; 0: the standard 0.95 mm, or 0.8 mm on eco bins):
   thicker or thinner walls. They grow inward, so the outside, the feet and the stacking lip stay
   the same, and the inside, dividers, scoops and label tabs move in with them. A wall thicker than
