@@ -261,7 +261,7 @@ Dimensions follow the Gridfinity spec as implemented in gridfinity-rebuilt-opens
 ([research/SPEC.md](research/SPEC.md)). Every shape was checked by exporting STL from SolidCraft and
 measuring its cross-sections. Not yet printed: please report how it fits.
 
-> Status: 1.8.0. Needs SolidCraft 0.52.0 or newer: the bin form's size hint, the lighter preview and
+> Status: 1.7.2. Needs SolidCraft 0.52.0 or newer: the bin form's size hint, the lighter preview and
 > the Gridfinity workspace use what 0.52 adds for plugins. For SolidCraft 0.50 or 0.51 use
 > [1.7.1](../../releases/tag/v1.7.1); for 0.49.1, [1.7.0](../../releases/tag/v1.7.0).
 > Tested with SolidCraft 0.52.0 through scripts/`solidcraft-cli` and in the desktop app's
@@ -271,11 +271,11 @@ measuring its cross-sections. Not yet printed: please report how it fits.
 > [Gridfinity 1.3.1](../../releases/tag/v1.3.1).
 
 ## Install
-Download `gridfinity-1.8.0.zip` from the [latest release](../../releases/latest), then in SolidCraft:
+Download `gridfinity-1.7.2.zip` from the [latest release](../../releases/latest), then in SolidCraft:
 **Plugins › Install plugin…** (or **Preferences › Plugins**) and pick the zip. From a script:
 
 ```json
-{"commands": [{"command": "plugin.install", "params": {"path": "gridfinity-1.8.0.zip"}}]}
+{"commands": [{"command": "plugin.install", "params": {"path": "gridfinity-1.7.2.zip"}}]}
 ```
 
 Add `"replace": true` to update an installed version. You can also unpack the zip into
