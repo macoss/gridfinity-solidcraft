@@ -3,11 +3,12 @@
 
 pub mod drawer;
 pub mod geometry;
+pub mod icons;
 pub mod panel;
 pub mod plate;
 
 use drawer::{drawer_commands, DrawerOptions, Filler, LAYOUT_GAP};
-use geometry::{baseplate_commands, bin_commands, Lid, bin_inside_top, bin_size, bin_wall, label_areas, label_size, text_depth, text_width, BaseplateOptions, BinOptions, FLOOR_Z, HALF_PITCH, PITCH, UNIT_H};
+use geometry::{baseplate_commands, bin_commands, Lid, bin_inside_top, bin_size, bin_wall, label_areas, label_size, text_depth, BaseplateOptions, BinOptions, FLOOR_Z, HALF_PITCH, PITCH, UNIT_H};
 use serde_json::{Map, Value};
 use serde_json::json;
 
@@ -181,6 +182,13 @@ pub fn parse_bin(params: &Value) -> Result<BinOptions, String> {
     let auto_name = format!("Gridfinity{half} bin {nx}x{ny}x{units}");
     let (scoop, scoop_auto) = get_scoop(p)?;
     let (label, sticker, chosen) = get_label_tab(p)?;
+    let style = match p.get("inside_label_text_style") {
+        None | Some(Value::Null) => "raised",
+        Some(Value::String(s)) if s.to_ascii_lowercase().starts_with("raised") => "raised",
+        Some(Value::String(s)) if s.to_ascii_lowercase().starts_with("flush") => "flush",
+        Some(Value::String(s)) if s.to_ascii_lowercase().starts_with("outline") => "outline",
+        _ => return Err("Label text style must be \"Raised\", \"Flush (inlaid)\" or \"Outline (one layer, multicolour)\"".into()),
+    };
     // text goes on a tab chosen for Printed text: one for a sticker, or none, has none
     if chosen && (!label || sticker) {
         label_text.clear();
@@ -206,12 +214,14 @@ pub fn parse_bin(params: &Value) -> Result<BinOptions, String> {
         sticker,
         label_w: get_mm(p, "inside_label_tab_width", geometry::LABEL_W, 5.0, geometry::LABEL_W_MAX)?,
         text_size: get_mm(p, "inside_label_text_size", 0.0, 0.0, 20.0)?,
-        text_height: get_mm(p, "inside_label_text_height", 0.4, 0.1, 3.0)?,
-        flush: match p.get("inside_label_text_style") {
-            None | Some(Value::Null) => false,
-            Some(Value::String(s)) if s.to_ascii_lowercase().starts_with("raised") => false,
-            Some(Value::String(s)) if s.to_ascii_lowercase().starts_with("flush") => true,
-            _ => return Err("Label text style must be \"Raised\" or \"Flush (inlaid)\"".into()),
+        text_height: if style == "outline" { geometry::OUTLINE_DEPTH } else { get_mm(p, "inside_label_text_height", 0.4, 0.1, 3.0)? },
+        flush: style != "raised",
+        outline: style == "outline",
+        icon: match p.get("inside_label_icon") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.trim().is_empty() || s.eq_ignore_ascii_case("none") => None,
+            Some(Value::String(s)) => Some(icons::Icon::find(s).ok_or(format!("Label icon: no icon called \"{s}\"; choose one from the list"))?),
+            _ => return Err("Label icon must be a choice from the list".into()),
         },
         font: match p.get("inside_label_text_font") {
             None | Some(Value::Null) => String::new(),
@@ -311,6 +321,7 @@ fn check_label_text(o: &mut BinOptions) -> Result<(), String> {
         if t.is_empty() {
             continue;
         }
+        icons::split_icon(t, o.icon)?;
         // a shaped bin: the tab must be there for its whole width
         if [x - w / 2.0, x, x + w / 2.0].iter().any(|&px| o.left_out_at(px, y)) {
             return Err(format!("Label \"{t}\" is for compartment {} (from the back, left to right), and its label tab \
@@ -323,7 +334,7 @@ fn check_label_text(o: &mut BinOptions) -> Result<(), String> {
         if h < 2.0 {
             return Err(format!("\"{t}\" does not fit on its label tab ({w:.0} mm wide): make it shorter or the bin wider."));
         }
-        if text_width(t, h) > w + 0.01 || h * text_depth(t) > d + 0.01 {
+        if geometry::label_width(o, t, h) > w + 0.01 || h * text_depth(t) > d + 0.01 {
             return Err(format!("\"{t}\" at {h} mm does not fit on its label tab ({w:.0} x {d:.0} mm): make the text smaller, \
                 or set Label text size to 0 to fit it automatically."));
         }
@@ -422,6 +433,9 @@ pub fn parse_baseplate(params: &Value) -> Result<BaseplateOptions, String> {
         leave_out: get_leave_out(p, nx, ny, "plate")?,
     })
 }
+
+/// The Outline label style as the form names it.
+pub const OUTLINE_STYLE: &str = "Outline (one layer, multicolour)";
 
 /// Cells as `leave_out` writes them: "3-1, 3-2".
 pub fn cells_text(cells: &[[u32; 2]]) -> String {
@@ -864,7 +878,14 @@ pub fn with_current_values(params: &Value, names: &Value, list: &[Value]) -> Val
         if texts.len() < k {
             texts.resize(k, String::new());
         }
-        if texts[k - 1] != text {
+        // an icon written before the text ("[nut] M3") is not part of the parameter: keep it
+        let stored = texts[k - 1].clone();
+        let text = match stored.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            Some((icon, _)) if text.is_empty() => format!("[{icon}]"),
+            Some((icon, _)) => format!("[{icon}] {text}"),
+            None => text,
+        };
+        if stored != text {
             texts[k - 1] = text;
             changed = true;
         }
@@ -915,7 +936,7 @@ pub fn apply_edits(params: &Value, edits: &Value) -> Value {
     if let Some(v) = edits.get("inside_label_tab_width").and_then(|v| v.as_f64()).filter(|&v| v > 0.0) {
         p["inside_label_tab_width"] = json!(v);
     }
-    for key in ["inside", "inside_label_text_style"] {
+    for key in ["inside", "inside_label_text_style", "inside_label_icon"] {
         if let Some(v) = edits.get(key).and_then(|v| v.as_str()).filter(|&v| v != KEEP) {
             p[key] = json!(v);
         }
@@ -971,7 +992,7 @@ pub const KEEP: &str = "Keep";
 pub fn edit_keep_fields() -> Value {
     json!({"cells_x": 0, "cells_y": 0, "height": 0, "leave_out": "", "dividers_x": -1, "dividers_y": -1, "inside": KEEP,
            "inside_scoop": KEEP, "inside_scoop_radius": 0, "inside_label_tab": KEEP, "inside_label_tab_width": 0,
-           "inside_label_text": "", "inside_label_text_style": KEEP, "inside_label_text_size": -1,
+           "inside_label_text": "", "inside_label_text_style": KEEP, "inside_label_icon": KEEP, "inside_label_text_size": -1,
            "inside_label_text_height": 0, "inside_label_text_font": "", "holes_magnet": KEEP, "magnet_diameter": 0,
            "magnet_depth": 0, "holes_screw": KEEP, "stacking_lip": KEEP})
 }
@@ -1018,7 +1039,8 @@ pub fn edit_fields(params: &Value) -> Result<Value, String> {
         "inside_label_tab": if !o.label { "None" } else if o.sticker { "For sticker" } else { "Printed text" },
         "inside_label_tab_width": o.label_w,
         "inside_label_text": o.label_text.join("; "),
-        "inside_label_text_style": if o.flush { "Flush (inlaid)" } else { "Raised" },
+        "inside_label_text_style": if o.outline { OUTLINE_STYLE } else if o.flush { "Flush (inlaid)" } else { "Raised" },
+        "inside_label_icon": o.icon.map_or("None", |i| icons::ICONS.iter().find(|x| x.0 == i).map_or("None", |x| x.1)),
         "inside_label_text_size": o.text_size, "inside_label_text_height": o.text_height,
         "inside_label_text_font": o.font,
         "holes_magnet": yes_no(o.magnets), "magnet_diameter": o.magnet[0], "magnet_depth": o.magnet[1],
@@ -2029,14 +2051,15 @@ mod tests {
         let at = texts[0]["params"]["at"].as_array().unwrap();
         assert!(at[0].as_f64().unwrap() < 42.0 && at[1].as_f64().unwrap() > 30.0);
         // the text joins a seed block, which is cut away after
-        let last = c.last().unwrap();
+        let last = c.iter().rev().find(|v| v["command"] != "appearance.assign").unwrap();
+        assert_eq!(c.last().unwrap()["params"]["color"], "#F2F2F2");
         assert_eq!((last["command"].as_str(), last["params"]["operation"].as_str(), last["params"]["targets"][0].as_str()),
             (Some("solid.box"), Some("cut"), Some("Gridfinity bin 2x1x3 (83.5 x 41.5 x 25.1 mm) Label")));
         // flush: sunk into the tab, then cut out of the bin keeping the text
         let (_, c) = plan("bin", &json!({"inside_label_text": "M3", "inside_label_text_style": "Flush (inlaid)"})).unwrap();
         let ext = c.iter().rev().find(|v| v["command"] == "solid.extrude").unwrap();
         assert_eq!(ext["params"]["direction"].as_str(), Some("negative"));
-        let last = c.last().unwrap();
+        let last = c.iter().rev().find(|v| v["command"] != "appearance.assign").unwrap();
         assert_eq!((last["params"]["operation"].as_str(), last["params"]["keep_tools"].as_bool()), (Some("cut"), Some(true)));
         assert!(parse_bin(&json!({"inside_label_text_style": "Sunk"})).is_err());
         let flush = json!({"width": 3, "depth": 2, "dividers_x": 2, "dividers_y": 1, "inside_label_text_style": "Flush (inlaid)",

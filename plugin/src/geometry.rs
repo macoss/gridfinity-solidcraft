@@ -95,6 +95,11 @@ pub struct BinOptions {
     pub text_height: f64,
     /// Label text sunk into the tab, its top flush with the tab, instead of standing up from it.
     pub flush: bool,
+    /// Flush and one layer deep (OUTLINE_DEPTH), so a slicer prints it as the tab's top layer in
+    /// another colour.
+    pub outline: bool,
+    /// The icon before every label's text, unless the label names its own ("[nut] M3").
+    pub icon: Option<crate::icons::Icon>,
     /// Font of the label text: an installed family or a font file ("": the built-in font).
     pub font: String,
     /// Wall moved out past the grid on the left, right, front and back (mm), so the bin reaches
@@ -375,6 +380,18 @@ pub(crate) fn text_width(s: &str, h: f64) -> f64 {
         else if c.is_lowercase() { 0.68 } else { 0.55 }).sum()
 }
 
+/// The label body's colour.
+const LABEL_COLOUR: &str = "#F2F2F2";
+
+/// How deep the Outline label style is: one 0.2 mm layer.
+pub const OUTLINE_DEPTH: f64 = 0.2;
+
+/// How wide a label is at capital height `h`: its icon, the gap after it and its text.
+pub fn label_width(o: &BinOptions, label: &str, h: f64) -> f64 {
+    let (icon, t) = crate::icons::split_icon(label, o.icon).unwrap_or((None, label));
+    text_width(t, h) + icon.map_or(0.0, |i| h * (i.aspect() + if t.is_empty() { 0.0 } else { crate::icons::ICON_GAP }))
+}
+
 /// Where label text goes: for each compartment, back row first and left to right, the middle
 /// of the part of its tab that can be seen from above (x, y) and that part's width and depth.
 pub fn label_areas(o: &BinOptions) -> Vec<(f64, f64, f64, f64)> {
@@ -417,8 +434,9 @@ pub fn label_size(o: &BinOptions, text: &str, area_w: f64, area_d: f64) -> f64 {
     if o.text_size > 0.0 {
         return o.text_size;
     }
-    let by_depth = area_d / text_depth(text);
-    let by_width = area_w / text_width(text, 1.0).max(0.01);
+    let (_, t) = crate::icons::split_icon(text, o.icon).unwrap_or((None, text));
+    let by_depth = area_d / text_depth(t);
+    let by_width = area_w / label_width(o, text, 1.0).max(0.01);
     (by_depth.min(by_width).min(LABEL_TEXT_MAX) * 10.0).floor() / 10.0
 }
 
@@ -877,13 +895,29 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
     // it can be printed in another filament.
     if hollow && o.label && o.label_text.iter().any(|t| !t.trim().is_empty()) {
         let mut items = Vec::new();
+        let (mut icon_items, mut icon_picks) = (Vec::new(), Vec::new());
         let cols = o.div_x + 1;
-        for (i, (t, (x, y, aw, ad))) in o.label_text.iter().zip(label_areas(o)).enumerate() {
-            let t = t.trim();
+        for (i, (label, (x, y, aw, ad))) in o.label_text.iter().zip(label_areas(o)).enumerate() {
+            let label = label.trim();
+            if label.is_empty() {
+                continue;
+            }
+            let h = label_size(o, label, aw, ad);
+            let (icon, t) = crate::icons::split_icon(label, o.icon).unwrap_or((None, label));
+            // the icon first, then the text, the two centred together; the icon is as tall as
+            // the capitals, centred on them
+            let mut x = x;
+            if let Some(icon) = icon {
+                let left = x - label_width(o, label, h) / 2.0;
+                let cap_y = y - h / 2.0 + if descends(t) { 0.125 * h } else { 0.0 };
+                let (it, picks) = crate::icons::icon_items(icon, left, cap_y, h);
+                icon_items.extend(it);
+                icon_picks.extend(picks);
+                x = left + h * (icon.aspect() + crate::icons::ICON_GAP) + text_width(t, h) / 2.0;
+            }
             if t.is_empty() {
                 continue;
             }
-            let h = label_size(o, t, aw, ad);
             // the baseline sits so capitals (and descenders) are centred in the area
             let base = y - h / 2.0 + if descends(t) { 0.125 * h } else { 0.0 };
             // each label is a text parameter (the runner makes its name unique in the design), so
@@ -908,8 +942,18 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
         let mut first = seed("new", 0.0);
         first["params"]["body_name"] = json!(n("Label"));
         out.push(first);
-        sketch(&mut out, z, &n("Label text"), items);
-        out.push(extrude(&n("Label text"), o.text_height, Op::Join(&n("Label")), None, if o.flush { "negative" } else { "positive" }));
+        let dir = if o.flush { "negative" } else { "positive" };
+        if !items.is_empty() {
+            sketch(&mut out, z, &n("Label text"), items);
+            out.push(extrude(&n("Label text"), o.text_height, Op::Join(&n("Label")), None, dir));
+        }
+        if !icon_items.is_empty() {
+            // a nut's or washer's hole is a region of its own: only the icons' shapes are picked
+            sketch(&mut out, z, &n("Label icons"), icon_items);
+            let mut e = extrude(&n("Label icons"), o.text_height, Op::Join(&n("Label")), None, dir);
+            e["params"]["profiles"] = json!(icon_picks.iter().map(|p| json!({"point": p})).collect::<Vec<_>>());
+            out.push(e);
+        }
         let mut cut = seed("cut", 0.5);
         cut["params"]["targets"] = json!([n("Label")]);
         out.push(cut);
@@ -917,6 +961,8 @@ pub fn bin_commands(o: &BinOptions) -> Vec<Value> {
             // sunk into the tab: cut its room out of the bin, keeping the text
             out.push(cmd("solid.combine", json!({"target": b, "tools": [n("Label")], "operation": "cut", "keep_tools": true})));
         }
+        // a colour of its own, which a 3MF export carries to the slicer
+        out.push(cmd("appearance.assign", json!({"bodies": [n("Label")], "color": LABEL_COLOUR})));
     }
     if o.lid != Lid::None {
         lid_commands(&mut out, o);
@@ -1094,7 +1140,7 @@ mod tests {
 
     fn bin(nx: u32, ny: u32, units: u32) -> BinOptions {
         BinOptions { nx, ny, pitch: [PITCH; 2], units, sized_units: units, magnets: true, magnet: MAGNET, screws: false, div_x: 1, div_y: 0, lip: true, solid: false, eco: false, fill: 0.0, scoop: 0.0, scoop_auto: false, label: false, label_w: LABEL_W, sticker: false,
-            label_text: vec![], text_size: 0.0, text_height: 0.4, flush: false, font: String::new(), filler: [0.0; 4], wall: 0.0,
+            label_text: vec![], text_size: 0.0, text_height: 0.4, flush: false, outline: false, icon: None, font: String::new(), filler: [0.0; 4], wall: 0.0,
                      origin: [0.0, 0.0], name: "Bin".into(), lid: Lid::None, lid_fit: LID_FIT, leave_out: vec![] }
     }
 

@@ -65,6 +65,23 @@ one undo step, editable afterwards, and they keep working without the plugin.
   size stays as it was fitted, so keep a new label about as long. The label's extrude shows a
   warning that its letters don't touch the label body: that is expected, they are kept as one body
   on purpose.
+- **Label icons** (`inside_label_icon`): a screw, nut, washer or insert before the label's text,
+  as tall as its capitals and part of the label body. Pick one for every label in the form, or
+  start a label with its own: `[nut] M3; [socket] M3x10; [washer] M3`, and `[none]` for a label
+  without. The icons: socket head, button head, countersunk, grub and wood (self-tapping) screws,
+  hex bolt, hex nut, lock nut, square nut, washer and heat-set insert (`[socket]`, `[button]`,
+  `[countersunk]`, `[grub]`, `[wood]`, `[bolt]`, `[nut]`, `[locknut]`, `[square]`, `[washer]`,
+  `[insert]`). Screws, bolts and inserts are drawn from the side, head on the left; nuts and
+  washers from above. A label can be an icon alone (`[washer]`). Edit bin keeps each label's icon
+  when you change the text in Parameters.
+- **Outline labels** (`inside_label_text_style`: "Outline (one layer, multicolour)"): the text and
+  icon are sunk into the tab one 0.2 mm layer deep, their top flush with it, so the slicer prints
+  them as the tab's top layer in another filament. The label body has a colour of its own (white),
+  which a **3MF export** keeps, so the slicer sees it as a part of its own colour.
+
+  | Every icon | Outline labels and a raised one, from above |
+  |---|---|
+  | ![Label icons](docs/images/bin-label-icons.png) | ![Label icons from above](docs/images/bin-label-icons-top.png) |
 - **Height as a parameter**: every bin gets a `Height_units` parameter (`Bin2_Height_units` for
   the next bin, and so on). Change it in **Parameters** and the bin grows or shrinks with its walls,
   lip, dividers, fill and labels, without running the plugin again. Scoops and label tabs keep the
@@ -261,7 +278,7 @@ Dimensions follow the Gridfinity spec as implemented in gridfinity-rebuilt-opens
 ([research/SPEC.md](research/SPEC.md)). Every shape was checked by exporting STL from SolidCraft and
 measuring its cross-sections. Not yet printed: please report how it fits.
 
-> Status: 1.7.2. Needs SolidCraft 0.52.0 or newer: the bin form's size hint, the lighter preview and
+> Status: 1.7.3. Needs SolidCraft 0.52.0 or newer: the bin form's size hint, the lighter preview and
 > the Gridfinity workspace use what 0.52 adds for plugins. For SolidCraft 0.50 or 0.51 use
 > [1.7.1](../../releases/tag/v1.7.1); for 0.49.1, [1.7.0](../../releases/tag/v1.7.0).
 > Tested with SolidCraft 0.52.0 through scripts/`solidcraft-cli` and in the desktop app's
@@ -271,11 +288,11 @@ measuring its cross-sections. Not yet printed: please report how it fits.
 > [Gridfinity 1.3.1](../../releases/tag/v1.3.1).
 
 ## Install
-Download `gridfinity-1.7.2.zip` from the [latest release](../../releases/latest), then in SolidCraft:
+Download `gridfinity-1.7.3.zip` from the [latest release](../../releases/latest), then in SolidCraft:
 **Plugins › Install plugin…** (or **Preferences › Plugins**) and pick the zip. From a script:
 
 ```json
-{"commands": [{"command": "plugin.install", "params": {"path": "gridfinity-1.7.2.zip"}}]}
+{"commands": [{"command": "plugin.install", "params": {"path": "gridfinity-1.7.3.zip"}}]}
 ```
 
 Add `"replace": true` to update an installed version. You can also unpack the zip into

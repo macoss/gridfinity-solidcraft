@@ -12,8 +12,10 @@ the History bar, one undo step, and it keeps working without the plugin.
 - Hollow, **eco** (0.8 mm walls and hollow feet, much less filament) or **solid** (to cut your own
   holders into), and any wall thickness from 0.4 to 5 mm.
 - Dividers both ways, a **scoop** along the front of each compartment and a **label tab** for a
-  sticker or for **printed text** (raised or flush, in any installed font, as its own body for a
-  second colour).
+  sticker or for **printed text**: raised, flush, or **outline** (one layer deep, its own colour in a
+  3MF export, for multicolour printing), in any installed font, as its own body.
+- **Label icons**: a screw (socket, button, countersunk, grub, wood), bolt, nut (hex, lock, square),
+  washer or heat-set insert before the text, for every label or one per label: `[nut] M3`.
 - **Lids**: flat, or stackable with a baseplate grid on top so the next bin locks onto it.
 - Magnet holes (size of your choice) and screw holes, fillers that reach over a baseplate's filler,
   and the real outside size in the name and under Height in the form.
