@@ -32,8 +32,7 @@ one undo step, editable afterwards, and they keep working without the plugin.
   `inside_label_tab_width` (5–30 mm), for example to a little more than your label tape. Its
   underside slopes at 45° to the back wall; in a bin too low for that it slopes to the floor and
   the tab stands on a block, so a low bin gets the full width too. Scoop radius and Label tab width
-  only show when they are used. Both follow the dividers; with them a bin can have up to 36
-  compartments in one run. With a stacking lip, the lip would hang over the scoop and over the back
+  only show when they are used. Both follow the dividers. With a stacking lip, the lip would hang over the scoop and over the back
   of a sticker, so there the front wall (with a scoop) and the back wall (with a tab For sticker)
   are made 2.6 mm thick, flush with the lip. The side walls, and the back wall behind printed text,
   stay as they are: a 1×2×4 bin with a scoop and a tab for a sticker takes 33.6 cm³ instead of
@@ -247,21 +246,21 @@ Dimensions follow the Gridfinity spec as implemented in gridfinity-rebuilt-opens
 ([research/SPEC.md](research/SPEC.md)). Every shape was checked by exporting STL from SolidCraft and
 measuring its cross-sections. Not yet printed: please report how it fits.
 
-> Status: 1.7.1. Needs SolidCraft 0.50.0 or newer: the panel's helper commands sit behind one
-> **Panel helpers** button in the ribbon (`ribbon_groups`, new in 0.50), which 0.49 refuses. For
-> SolidCraft 0.49.1 use [1.7.0](../../releases/tag/v1.7.0).
-> Tested with SolidCraft 0.50.0 through scripts/`solidcraft-cli` and in the desktop app's
+> Status: 1.8.0. Needs SolidCraft 0.52.0 or newer: the bin form's size hint, the lighter preview and
+> the Gridfinity workspace use what 0.52 adds for plugins. For SolidCraft 0.50 or 0.51 use
+> [1.7.1](../../releases/tag/v1.7.1); for 0.49.1, [1.7.0](../../releases/tag/v1.7.0).
+> Tested with SolidCraft 0.52.0 through scripts/`solidcraft-cli` and in the desktop app's
 > plugin dialog. SolidCraft's plugin runtime is itself experimental, so other versions may refuse the
 > package. For SolidCraft 0.46.2 or 0.47, use [Gridfinity 1.5.0](../../releases/tag/v1.5.0); for 0.45, use
 > [Gridfinity 1.4.1](../../releases/tag/v1.4.1); for 0.43 or 0.44,
 > [Gridfinity 1.3.1](../../releases/tag/v1.3.1).
 
 ## Install
-Download `gridfinity-1.7.1.zip` from the [latest release](../../releases/latest), then in SolidCraft:
+Download `gridfinity-1.8.0.zip` from the [latest release](../../releases/latest), then in SolidCraft:
 **Plugins › Install plugin…** (or **Preferences › Plugins**) and pick the zip. From a script:
 
 ```json
-{"commands": [{"command": "plugin.install", "params": {"path": "gridfinity-1.7.1.zip"}}]}
+{"commands": [{"command": "plugin.install", "params": {"path": "gridfinity-1.8.0.zip"}}]}
 ```
 
 Add `"replace": true` to update an installed version. You can also unpack the zip into
@@ -284,6 +283,24 @@ the History bar, in one folder named like the body (open the folder to edit a si
 | ![Plugins menu](docs/images/plugins-menu.png) | ![Bin dialog](docs/images/dialog-bin.png) |
 
 ![A bin on a custom 40 × 25 mm grid in SolidCraft after Run](docs/images/gui-custom-bin.png)
+
+The bin form shows under **Height** how big the bin comes out, outside and with the stacking lip
+("Outside: 83.5 x 41.5 x 25.1 mm"), and it follows the fields as you change them. If the settings
+can't be made, it says why there instead.
+
+The form's live preview leaves out the magnet and screw holes, which are under the part and take
+the longest to build, so it keeps up while you change the fields; **Run** makes them as asked.
+
+### The Gridfinity workspace
+Gridfinity has a workspace of its own beside Design and Render (pick it in the workspace switcher
+at the top left; after installing or updating the plugin, restart SolidCraft first). Its ribbon
+has one **Gridfinity** tab with the bin, base plate and drawer plate, Edit bin and the panel, and the
+[Gridfinity panel](#the-gridfinity-panel) sits along the bottom, with the Browser on the left. The
+other workspaces keep their buttons as before.
+
+| The Gridfinity workspace | The bin form with its size under Height |
+|---|---|
+| ![Gridfinity workspace](docs/images/workspace.png) | ![Bin form with the outside size](docs/images/dialog-bin-size.png) |
 
 ### Edit bin
 **Edit bin** changes a bin the plugin made. Press it and click the bin: the fields fill in with the
@@ -311,27 +328,19 @@ for "a Gridfinity bin 3 × 2 with magnet holes"; the assistant asks before each 
 | ![Drawer dialog](docs/images/dialog-drawer.png) | ![Drawer pieces](docs/images/gui-drawer.png) |
 
 ### Limits
-SolidCraft gives a plugin run 256 commands and 30 seconds. The plugin makes one cell and copies
-it, so the number of commands stays small at any size; the time goes on joining the cells, about
-0.15 s a cell on a 4-core desktop, more with magnet or screw holes. One run builds up to 100 cells
-(a 10 × 10 baseplate in about 16 s), 42 with magnet holes, 25 with screw holes (20 with both). Bins take longer: up to 72 cells (8 × 9),
-45 with magnet holes, 24 with screw holes (20 with both), and an eco bin up to 25 (5 × 5), 21 with magnet holes.
-Dividers that cross each other, scoops and label tabs count in too, so a big bin with many
-compartments may need fewer dividers. Past that the plugin says so before it starts. Half cells in the filler take longer than cells: a 4 × 4
-baseplate with magnet holes and a ring of half cells around it takes about 14 s, and the plugin
-counts them in when it decides; set Leftover space to Solid to leave them out. For a bigger baseplate use the drawer baseplate.
+SolidCraft gives a plugin run 256 commands. The plugin makes one cell and copies it, so the number
+of commands stays small at any size. Since SolidCraft 0.51 the time SolidCraft itself spends
+(joining the cells, most of it) no longer counts against the plugin's 30 seconds, so every size the
+form allows is built in one run, up to 12 × 12 cells of 42 mm (504 mm a side). Big parts take a
+while: on a 4-core desktop a 10 × 10 bin takes about 32 s, 8 × 8 with magnet holes 28 s, an 8 × 8 eco
+bin 49 s, a 12 × 12 baseplate with magnet holes a minute and 10 × 10 with screw holes four and a
+half. The run shows at the bottom right of the view, and its red X cancels it and leaves the design
+as it was. Label text is slow too, about half a second a letter.
 
-The drawer baseplate is a long job: SolidCraft gives it ten minutes and over a million commands.
-The plugin plans for eight minutes, so a slower computer still finishes: 1600 cells, 672 with
-magnet holes, 400 with screw holes, 320 with both. That is a 1000 × 1000 mm drawer of 42 mm cells
-without holes. Past that, build it a piece at a time: set **Piece** to 1, 2, … (numbered along X,
-then Y) and run once for each. Pieces built separately land where they would have with the others.
-
-Label text is slow: the desktop app checks every letter, about half a second each, and each
-compartment with a label tab costs about as much. Letters and digits (spaces are free) plus
-compartments may add up to 50 in one run, so a bin with 6 compartments takes 44 letters of label
-text, and one with 36 compartments 14 (about 20 seconds either way). Flush text is cut out of the
-bin as well, so each letter counts twice: 22 letters with 6 compartments, 7 with 36.
+The drawer baseplate is a long job and is split into pieces that fit the printer, so a drawer of
+any size is built in one run (800 × 600 mm, 12 pieces: about a minute). To build it a piece at a
+time instead, set **Piece** to 1, 2, … (numbered along X, then Y) and run once for each. Pieces
+built separately land where they would have with the others.
 
 ### The Gridfinity panel
 SolidCraft 0.48 lets a plugin dock a panel. Press **Panel** in the ribbon (or open **Plugins ›

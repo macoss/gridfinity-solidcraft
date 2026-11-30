@@ -262,11 +262,6 @@ pub fn parse_bin(params: &Value) -> Result<BinOptions, String> {
     Ok(o)
 }
 
-/// Label text is slow in the desktop app: SolidCraft checks every letter as a body of its own,
-/// about half a second each, and a compartment with a label tab costs about as much. A run may
-/// take this many of the two together (30 seconds); sunk (flush) letters count twice.
-const LABEL_BUDGET: usize = 50;
-
 /// Why a label tab has no room for text: the tab is narrow, or the stacking lip covers its back.
 /// Says how wide the tab must be, how tall the bin must be, or that turning the lip off is enough.
 fn too_low(o: &BinOptions) -> String {
@@ -304,14 +299,6 @@ fn check_label_text(o: &mut BinOptions) -> Result<(), String> {
         return Err(format!("{} labels, but the bin has {n} compartment{}: give one label per compartment, separated by ;, \
             back row first, left to right (Dividers across X and Y make more compartments).",
             o.label_text.len(), if n == 1 { "" } else { "s" }));
-    }
-    let glyphs: usize = o.label_text.iter().map(|t| t.chars().filter(|c| !c.is_whitespace()).count()).sum();
-    // sunk text is cut out of the bin as well: each letter costs about twice as much
-    let per = if o.flush { 2 } else { 1 };
-    let room = LABEL_BUDGET.saturating_sub(areas.len()) / per;
-    if glyphs > room {
-        return Err(format!("{glyphs} letters and digits of label text take longer than SolidCraft allows a plugin \
-            (30 seconds): with {} compartments, use at most {room}. Shorter labels, or fewer compartments, will do.", areas.len()));
     }
     for (t, &(_, _, w, d)) in o.label_text.iter().zip(&areas) {
         if t.is_empty() {
@@ -449,10 +436,6 @@ fn get_leave_out(p: &Map<String, Value>, nx: u32, ny: u32) -> Result<Vec<[u32; 2
     Ok(cells)
 }
 
-/// Most compartments a bin with scoops or label tabs can have in one run: each divider
-/// crosses every row's scoop and tab, and 49 already take 25 s.
-const MAX_SCOOP_COMPARTMENTS: u32 = 36;
-
 /// Widest filler on one side of a baseplate (mm).
 const MAX_FILLER: f64 = 200.0;
 /// Bin walls: one line of a 0.4 mm nozzle, up to a thick wall.
@@ -461,64 +444,6 @@ const MAX_WALL: f64 = 5.0;
 
 /// Largest drawer side (mm).
 const MAX_DRAWER: f64 = 1000.0;
-
-/// SolidCraft gives a plugin run 30 s, and the time goes mostly on joining the cells, about
-/// 0.15 s a cell, and more with magnet holes, on a 4-core desktop (10 x 10 cells: 16 s, 6 x 6
-/// with magnet holes: 15 s, 8 x 8 with them: over 30 s). These keep a run within the limit.
-const MAX_CELLS_RUN: u32 = 100;
-const MAX_CELLS_RUN_MAGNETS: u32 = 42;
-/// Screw holes take longer again (their countersinks most): with `solidcraft-cli plugin test`
-/// on 0.46.2, 6 x 7 cells with magnet holes take 10.2 s, 5 x 5 with screw holes 10.2 s and 4 x 5
-/// with both 9.6 s.
-const MAX_CELLS_RUN_SCREWS: u32 = 25;
-const MAX_CELLS_RUN_BOTH: u32 = 20;
-/// Bins take longer a cell, in the desktop app 0.43 under xvfb: 8 x 8 cells 19 s, 9 x 9 26 s,
-/// 10 x 10 over 30 s. Eco bins' hollow feet take about 0.8 s a cell to join (4 x 4: 13 s, 5 x 5:
-/// 19 s, 6 x 6: 29 s).
-const MAX_BIN_CELLS_RUN: u32 = 72;
-const ECO_WEIGHT: f64 = 1.8;
-/// Dividers count as this many cells each, and where they cross more (a 5 x 5 bin takes 7 s,
-/// 11 s with 10 dividers one way, 29 s with 10 each way; a 2 x 2 one with 10 each way 22 s).
-const DIVIDER_WEIGHT: f64 = 0.5;
-const CROSSING_WEIGHT: f64 = 0.6;
-/// A compartment with a scoop or label tab counts as this many cells (7 x 7 cells with 3 x 3
-/// compartments: 15 s, 18 s with scoops and label tabs).
-const SCOOP_WEIGHT: f64 = 1.0;
-/// Half cells in the filler add to a run's time, in a drawer more (in the desktop app under
-/// xvfb: a 4 x 4 plate with magnet holes and a ring of 20 half cells takes 14 s, 5 x 5 with 24
-/// of them 17 s, 6 x 6 without magnet holes and 28 of them 19 s; drawers of 400 x 340 and
-/// 440 x 360, 26 s and 29 s with 8 and 10, 2 to 3 s more than without): about this many fit in
-/// a run with nothing else.
-const MAX_HALF_CELLS_RUN: u32 = 70;
-const MAX_HALF_CELLS_RUN_DRAWER: u32 = 50;
-
-/// A drawer is a long job (SolidCraft 0.48+): it may run ten minutes instead of 30 s. It plans
-/// for eight, so a slower computer still finishes: 16 times what fits in 30 s.
-const JOB_RUNS: u32 = 16;
-
-/// `holes`: magnet holes, screw holes. `job`: the run is a long job.
-fn check_time(cells: u32, (half, max_half): (u32, u32), holes: (bool, bool), job: bool, what: &str) -> Result<(), String> {
-    let (k, limit) = if job { (JOB_RUNS, "ten minutes") } else { (1, "30 seconds") };
-    let (max, with) = match holes {
-        (true, true) => (MAX_CELLS_RUN_BOTH, " with magnet and screw holes"),
-        (true, false) => (MAX_CELLS_RUN_MAGNETS, " with magnet holes"),
-        (false, true) => (MAX_CELLS_RUN_SCREWS, " with screw holes"),
-        (false, false) => (MAX_CELLS_RUN, ""),
-    };
-    let (max, max_half) = (max * k, max_half * k);
-    if half == 0 && cells > max {
-        return Err(format!(
-            "{cells} cells is too many for one run: SolidCraft gives a plugin {limit}, which is about {max} cells{with}. {what}"
-        ));
-    }
-    if half > 0 && cells as f64 / max as f64 + half as f64 / max_half as f64 > 1.0 {
-        return Err(format!(
-            "{cells} cells{with} and {half} half cells is too much for one run: SolidCraft gives a plugin {limit}, and half \
-             cells take longer than cells. Set Leftover space to Solid, or: {what}"
-        ));
-    }
-    Ok(())
-}
 
 fn get_mm(p: &Map<String, Value>, key: &str, default: f64, min: f64, max: f64) -> Result<f64, String> {
     match p.get(key) {
@@ -1028,6 +953,33 @@ pub fn edit_keep_fields() -> Value {
            "magnet_depth": 0, "holes_screw": KEEP, "stacking_lip": KEEP})
 }
 
+/// What a dialog's live preview builds (SolidCraft 0.52 tells a run it is one): the same part
+/// without magnet and screw holes, which are under it and take the longest to join.
+pub fn preview_params(params: &Value) -> Value {
+    let mut p = params.clone();
+    if let Some(m) = p.as_object_mut() {
+        for key in ["holes_magnet", "magnets", "holes_screw", "screws"] {
+            if m.contains_key(key) {
+                m.insert(key.into(), json!(false));
+            }
+        }
+    }
+    p
+}
+
+/// The Bin dialog's hint under Height (SolidCraft 0.52 draws it under the field, #11): how big
+/// the bin comes out, outside and with the lip, or why it can't be made.
+pub fn bin_dialog(values: &Value) -> Value {
+    let hint = match parse_bin(values) {
+        Ok(o) => {
+            let [w, d, h] = bin_size(&o);
+            format!("Outside: {} x {} x {} mm", mm(w), mm(d), mm(h))
+        }
+        Err(e) => e,
+    };
+    json!({"height": {"hint": hint}})
+}
+
 /// The `edit` fields filled in with what a bin has (#20), so the dialog shows its size and
 /// settings. Given back to `apply_edits` unchanged, they make the same bin.
 pub fn edit_fields(params: &Value) -> Result<Value, String> {
@@ -1067,59 +1019,15 @@ pub fn plan(entry: &str, params: &Value) -> Result<(String, Vec<Value>), String>
     match entry {
         "bin" => {
             let o = parse_bin(params)?;
-            let compartments = (o.div_x + 1) * (o.div_y + 1);
-            if !o.solid && (o.has_scoop() || o.label) && compartments > MAX_SCOOP_COMPARTMENTS {
-                return Err(format!(
-                    "{compartments} compartments with a scoop or label tab take longer than SolidCraft allows a plugin \
-                     (30 seconds): use at most {MAX_SCOOP_COMPARTMENTS}, or fewer dividers."
-                ));
-            }
-            // holes and hollow feet make the feet slower to join: screw holes (which reach into
-            // the block) most
-            let weight = 1.0 + if o.magnets { 0.6 } else { 0.0 } + if o.screws { 2.0 } else { 0.0 }
-                + if o.eco { ECO_WEIGHT } else { 0.0 };
-            let cells = o.nx * o.ny;
-            let (dx, dy) = (o.div_x as f64, o.div_y as f64);
-            let scoops = !o.solid && (o.has_scoop() || o.label);
-            let dividers = if o.solid { 0.0 } else { DIVIDER_WEIGHT * (dx + dy) + CROSSING_WEIGHT * dx * dy }
-                + if scoops { SCOOP_WEIGHT * compartments as f64 } else { 0.0 };
-            if cells as f64 * weight <= MAX_BIN_CELLS_RUN as f64 && cells as f64 * weight + dividers > MAX_BIN_CELLS_RUN as f64 {
-                return Err(format!("{} x {} compartments{} take too long in a bin this size: SolidCraft gives a plugin 30 seconds. \
-                    Use fewer dividers{}, or make a smaller bin.", o.div_x + 1, o.div_y + 1,
-                    if scoops { " with a scoop or label tab" } else { "" }, if scoops { " (or no scoop or label tab)" } else { "" }));
-            }
-            if cells as f64 * weight > MAX_BIN_CELLS_RUN as f64 {
-                let fit = (MAX_BIN_CELLS_RUN as f64 / weight).floor();
-                let with = match (o.magnets, o.screws) {
-                    (true, true) => " with magnet and screw holes",
-                    (true, false) => " with magnet holes",
-                    (false, true) => " with screw holes",
-                    _ => "",
-                };
-                let what = if o.eco { "an eco bin" } else { "a bin" };
-                return Err(format!("{cells} cells is too many for one run: SolidCraft gives a plugin 30 seconds, \
-                    which is about {fit} cells for {what}{with}. Make a smaller bin."));
-            }
             Ok((o.name.clone(), parametric_height(&o, bin_commands(&o))))
         }
         "baseplate" => {
             let o = parse_baseplate(params)?;
-            let half = plate::half_cell_count(&geometry::baseplate_piece(&o));
-            check_time(o.nx * o.ny, (half, MAX_HALF_CELLS_RUN), (o.magnets && !o.open, o.screws && !o.open), false,
-                "Use Gridfinity drawer baseplate, which splits it into pieces and can build them one at a time.")?;
             Ok((o.name.clone(), baseplate_commands(&o)))
         }
         "drawer" => {
             let o = parse_drawer(params)?;
-            let (pl, c) = drawer_commands(&o)?;
-            let count = pl.axes[0].pieces.len() * pl.axes[1].pieces.len();
-            let built = drawer::built_cells(&o, &pl);
-            let half = drawer::built_half_cells(&o, &pl);
-            check_time(built, (half, MAX_HALF_CELLS_RUN_DRAWER), (o.magnets && !o.open, o.screws && !o.open), true, &if o.piece == 0 {
-                format!("This drawer is {count} pieces: set Piece to 1, 2, ... {count} and run once for each.")
-            } else {
-                "Use a smaller printer size, so the pieces get smaller.".to_string()
-            })?;
+            let (_, c) = drawer_commands(&o)?;
             Ok((o.name.clone(), c))
         }
         other => Err(format!("unknown entry `{other}` (use `bin`, `baseplate`, `drawer` or `edit`)")),
@@ -1134,7 +1042,7 @@ mod guest {
     use bindings::craft::plugin::types::{FieldFailure, PluginError};
     use bindings::craft::plugin::types::{Datum, Value as UiValue};
     use bindings::craft::plugin::ui::{self, ButtonSpec, Column, Declarations, DockZone, Field, FieldKind, FormSpec, Layout, Node,
-        PanelSpec, SelectionMode, SplitSpec, Tab, TableSpec, UiEvent, Widget};
+        PanelSpec, SelectionMode, SplitSpec, Tab, TableSpec, UiEvent, Widget, WorkspaceSpec, RibbonTab, RibbonGroup, DesignKind};
     use bindings::exports::craft::plugin::entry::Guest;
     use bindings::exports::craft::plugin::ui_provider::Guest as UiGuest;
     use bindings::exports::craft::plugin::dialog_provider::Guest as DialogGuest;
@@ -1391,6 +1299,10 @@ mod guest {
                     [geometry::r4(b[0]), geometry::r4(b[1])]])).collect::<Vec<_>>());
             }
             lift = z;
+        }
+        // the real run builds the holes; a preview only has to show the shape
+        if matches!(entry, "bin" | "baseplate") && host("plugin.preview", json!({})).is_ok_and(|r| r["preview"] == true) {
+            params = preview_params(&params);
         }
         let (mut body, mut cmds) = plan(entry, &params).map_err(&invalid)?;
         // A body named like one already in the design would get an automatic name
@@ -1700,6 +1612,36 @@ mod guest {
         }
     }
 
+    fn zone(z: &Value) -> DockZone {
+        match z.as_str() {
+            Some("left") => DockZone::Left, Some("bottom") => DockZone::Bottom, _ => DockZone::Right,
+        }
+    }
+
+    fn strings(v: &Value) -> Vec<String> {
+        v.as_array().into_iter().flatten().map(st).collect()
+    }
+
+    fn workspace_spec(w: &Value) -> WorkspaceSpec {
+        WorkspaceSpec {
+            id: st(&w["id"]),
+            name: st(&w["name"]),
+            icon: st(&w["icon"]),
+            applies_to: w["applies_to"].as_array().into_iter().flatten().filter_map(|k| match k.as_str() {
+                Some("part") => Some(DesignKind::Part), Some("assembly") => Some(DesignKind::Assembly),
+                Some("sketch") => Some(DesignKind::Sketch), Some("drawing") => Some(DesignKind::Drawing), _ => None }).collect(),
+            ribbon: w["ribbon"].as_array().into_iter().flatten().map(|t| RibbonTab {
+                name: st(&t["name"]),
+                groups: t["groups"].as_array().into_iter().flatten()
+                    .map(|g| RibbonGroup { name: st(&g["name"]), entries: strings(&g["entries"]) }).collect(),
+            }).collect(),
+            panels: w["panels"].as_array().into_iter().flatten().map(|z| (zone(&z[0]), strings(&z[1]))).collect(),
+            builtin_panels: strings(&w["builtin_panels"]),
+            on_enter: w["on_enter"].as_str().map(String::from),
+            on_exit: w["on_exit"].as_str().map(String::from),
+        }
+    }
+
     impl UiGuest for Gridfinity {
         fn describe() -> Declarations {
             let d = panel::declarations();
@@ -1708,14 +1650,13 @@ mod guest {
                 panels: d["panels"].as_array().into_iter().flatten().map(|p| PanelSpec {
                     id: st(&p["id"]),
                     title: st(&p["title"]),
-                    zones: p["zones"].as_array().into_iter().flatten().map(|z| match z.as_str() {
-                        Some("left") => DockZone::Left, Some("bottom") => DockZone::Bottom, _ => DockZone::Right }).collect(),
+                    zones: p["zones"].as_array().into_iter().flatten().map(zone).collect(),
                     layout: Layout {
                         root: p["layout"]["root"].as_u64().unwrap_or(0) as u32,
                         nodes: p["layout"]["nodes"].as_array().into_iter().flatten().map(|n| Node { widget: widget(&n["widget"]) }).collect(),
                     },
                 }).collect(),
-                workspaces: vec![],
+                workspaces: d["workspaces"].as_array().into_iter().flatten().map(workspace_spec).collect(),
             }
         }
 
@@ -1738,6 +1679,7 @@ mod guest {
             let values: Value = serde_json::from_str(&values).unwrap_or(Value::Null);
             Ok(match entry.as_str() {
                 "edit" => edit_dialog(&values),
+                "bin" => bin_dialog(&values),
                 _ => json!({}),
             }.to_string())
         }
@@ -1849,43 +1791,18 @@ mod tests {
     }
 
     #[test]
-    fn runs_that_would_take_too_long_say_what_to_do() {
-        assert!(plan("baseplate", &json!({"width": 10, "depth": 10})).is_ok());
-        let e = plan("baseplate", &json!({"width": 12, "depth": 12})).unwrap_err();
-        assert!(e.contains("144 cells") && e.contains("drawer baseplate"));
-        assert!(plan("baseplate", &json!({"width": 7, "depth": 7, "holes_magnet": true})).is_err());
-        assert!(plan("baseplate", &json!({"width": 5, "depth": 5, "holes_screw": true})).is_ok());
-        assert!(plan("baseplate", &json!({"width": 6, "depth": 5, "holes_screw": true})).unwrap_err().contains("25 cells with screw holes"));
-        assert!(plan("baseplate", &json!({"width": 5, "depth": 4, "holes_magnet": true, "holes_screw": true})).is_ok());
-        assert!(plan("baseplate", &json!({"width": 7, "depth": 3, "holes_magnet": true, "holes_screw": true}))
-            .unwrap_err().contains("20 cells with magnet and screw holes"));
-        assert!(plan("bin", &json!({"width": 7, "depth": 6, "holes_magnet": true})).is_ok());
-        assert!(plan("bin", &json!({"width": 7, "depth": 6, "holes_magnet": true, "holes_screw": true})).unwrap_err().contains("20 cells"));
-        assert!(plan("bin", &json!({"width": 9, "depth": 8})).is_ok());
-        assert!(plan("bin", &json!({"width": 9, "depth": 9})).unwrap_err().contains("about 72 cells for a bin."));
-        // eco bins' hollow feet take longer
-        assert!(plan("bin", &json!({"width": 5, "depth": 5, "inside": "Eco"})).is_ok());
-        assert!(plan("bin", &json!({"width": 6, "depth": 5, "inside": "Eco"})).unwrap_err().contains("about 25 cells for an eco bin."));
-        assert!(plan("bin", &json!({"width": 5, "depth": 4, "inside": "Eco", "holes_magnet": true})).is_ok());
-        // dividers that cross take time too
-        assert!(plan("bin", &json!({"width": 5, "depth": 5, "dividers_x": 10})).is_ok());
-        assert!(plan("bin", &json!({"width": 2, "depth": 2, "dividers_x": 9, "dividers_y": 9})).is_ok());
-        assert!(plan("bin", &json!({"width": 5, "depth": 5, "dividers_x": 10, "dividers_y": 10})).unwrap_err().contains("fewer dividers"));
-        assert!(plan("bin", &json!({"width": 3, "depth": 3, "dividers_x": 10, "dividers_y": 10, "inside": "Eco"})).is_err());
-        let scooped = json!({"width": 7, "depth": 7, "dividers_x": 2, "dividers_y": 2, "inside_scoop": 10, "inside_label_tab": true});
-        assert!(plan("bin", &scooped).is_ok());
-        let e = plan("bin", &json!({"width": 6, "depth": 6, "dividers_x": 5, "dividers_y": 5, "inside_scoop": 10})).unwrap_err();
-        assert!(e.contains("6 x 6 compartments with a scoop"), "{e}");
-        // a drawer is a long job: a big one is built in one run
-        assert!(plan("drawer", &json!({"drawer_width": 600, "drawer_depth": 500, "holes_magnet": true})).is_ok());
-        assert!(plan("drawer", &json!({"drawer_width": 1000, "drawer_depth": 1000})).is_ok());
-        // too big even for ten minutes: it says how to build it piece by piece
-        let d = json!({"drawer_width": 1000, "drawer_depth": 1000, "grid": "21 mm (half)", "holes_magnet": true});
-        let e = plan("drawer", &d).unwrap_err();
-        assert!(e.contains("ten minutes") && e.contains("set Piece to 1, 2"), "{e}");
-        let mut one = d.clone();
-        one["piece"] = json!(1);
-        assert!(plan("drawer", &one).is_ok());
+    fn big_parts_are_made_in_one_run() {
+        // SolidCraft 0.51+ doesn't count its own work (joining cells) against a plugin's time, so
+        // nothing is refused for taking long any more: every size the fields allow is built
+        for (entry, p) in [
+            ("baseplate", json!({"width": 12, "depth": 12, "holes_magnet": true, "holes_screw": true})),
+            ("bin", json!({"width": 12, "depth": 12, "holes_magnet": true, "holes_screw": true})),
+            ("bin", json!({"width": 12, "depth": 12, "inside": "Eco"})),
+            ("bin", json!({"width": 6, "depth": 6, "dividers_x": 10, "dividers_y": 10, "inside_scoop": 10, "inside_label_tab": true})),
+            ("drawer", json!({"drawer_width": 1000, "drawer_depth": 1000, "grid": "21 mm (half)", "holes_magnet": true, "holes_screw": true})),
+        ] {
+            assert!(plan(entry, &p).is_ok(), "{entry} {p}");
+        }
     }
 
     #[test]
@@ -1931,21 +1848,15 @@ mod tests {
         let (_, cmds) = plan("baseplate", &solid).unwrap();
         assert!(!cmds.iter().any(|c| c["params"]["name"].as_str().is_some_and(|n| n.contains("Half cells"))));
         assert!(parse_baseplate(&json!({"leftover": "quarter"})).is_err());
-        // half cells count towards the time a run takes
         let ring = |w: u32, magnets: bool| json!({"width": w, "depth": w, "holes_magnet": magnets,
             "filler_left": 21, "filler_right": 21, "filler_front": 21, "filler_back": 21});
         assert_eq!(plate::half_cell_count(&geometry::baseplate_piece(&parse_baseplate(&ring(4, true)).unwrap())), 20);
         assert!(plan("baseplate", &ring(4, true)).is_ok());
         assert!(plan("baseplate", &ring(5, true)).is_ok());
-        assert!(plan("baseplate", &ring(6, true)).unwrap_err().contains("Leftover space to Solid"));
-        assert!(plan("baseplate", &ring(6, false)).is_ok());
-        assert!(plan("baseplate", &ring(8, false)).is_err());
+        assert!(plan("baseplate", &ring(8, true)).is_ok());
         assert!(plan("drawer", &json!({"drawer_width": 400, "drawer_depth": 300})).is_ok());
         assert!(plan("drawer", &json!({"drawer_width": 400, "drawer_depth": 340})).is_ok());
         assert!(plan("drawer", &json!({"drawer_width": 450, "drawer_depth": 380})).is_ok());
-        let both = json!({"drawer_width": 1000, "drawer_depth": 1000, "holes_magnet": true, "holes_screw": true});
-        let e = plan("drawer", &both).unwrap_err();
-        assert!(e.contains("half cells") && e.contains("Leftover space to Solid") && e.contains("set Piece to 1, 2"), "{e}");
         // a custom grid keeps its filler solid
         let mut custom = p.clone();
         custom["grid"] = json!("Custom");
@@ -2105,7 +2016,7 @@ mod tests {
         assert!(parse_bin(&json!({"inside_label_text_style": "Sunk"})).is_err());
         let flush = json!({"width": 3, "depth": 2, "dividers_x": 2, "dividers_y": 1, "inside_label_text_style": "Flush (inlaid)",
             "inside_label_text": "M3x6 bolt; M3x8 bolt; M3x10 bolt"});
-        assert!(parse_bin(&flush).unwrap_err().contains("with 6 compartments, use at most 22"));
+        assert!(parse_bin(&flush).is_ok());
         // labels are text parameters, named so they don't clash with ones already in the design
         let (_, c) = plan("bin", &json!({"width": 2, "dividers_x": 1, "inside_label_text": "M3; M4", "inside_label_text_font": "DejaVu Sans"})).unwrap();
         let planned = planned_params(&c);
@@ -2145,7 +2056,7 @@ mod tests {
         assert!(parse_bin(&json!({"width": 2, "inside_label_text": "M3", "inside_label_text_size": 12})).unwrap_err().contains("at 12 mm"));
         let many = vec!["M3x10"; 17].join(";");
         assert!(parse_bin(&json!({"width": 4, "depth": 4, "dividers_x": 5, "dividers_y": 5, "inside_label_text": many}))
-            .unwrap_err().contains("85 letters and digits of label text take longer than SolidCraft allows a plugin (30 seconds): with 36 compartments, use at most 14"));
+            .is_ok());
     }
 
     #[test]
@@ -2187,9 +2098,6 @@ mod tests {
         // a solid bin has no inside to put them in
         let (_, s) = plan("bin", &json!({"inside": "Solid (for custom cutouts)", "inside_scoop": 8, "inside_label_tab": true})).unwrap();
         assert!(!s.iter().any(|v| v["params"]["plane"] == "YZ"));
-        // too many compartments for one run
-        assert!(plan("bin", &json!({"width": 4, "depth": 4, "dividers_x": 6, "dividers_y": 6, "inside_label_tab": true})).unwrap_err().contains("49 compartments"));
-        assert!(plan("bin", &json!({"width": 4, "depth": 4, "dividers_x": 6, "dividers_y": 6})).is_ok());
     }
 
     #[test]
@@ -2319,6 +2227,27 @@ mod tests {
         assert!(plan("bin", &json!({"lid": "Lid"})).is_err());
         let (_, none) = plan("bin", &json!({})).unwrap();
         assert!(!none.iter().any(|v| v["params"]["body_name"].as_str().is_some_and(|b| b.ends_with(" Lid"))));
+    }
+
+    #[test]
+    fn the_bin_dialog_shows_the_outside_size_under_height() {
+        assert_eq!(bin_dialog(&json!({"width": 2, "depth": 1, "height": 3})), json!({"height": {"hint": "Outside: 83.5 x 41.5 x 25.1 mm"}}));
+        // the same size the automatic name gives
+        let o = parse_bin(&json!({"width": 3, "depth": 2, "height": 6, "stacking_lip": false})).unwrap();
+        assert!(o.name.ends_with(&format!("({})", bin_dialog(&json!({"width": 3, "depth": 2, "height": 6, "stacking_lip": false}))["height"]["hint"]
+            .as_str().unwrap().trim_start_matches("Outside: "))), "{}", o.name);
+        // what can't be made says why
+        let hint = bin_dialog(&json!({"inside": "Eco (thin walls, hollow feet)", "holes_screw": true}));
+        assert!(hint["height"]["hint"].as_str().unwrap().contains("screw holes"));
+    }
+
+    #[test]
+    fn a_preview_leaves_the_holes_out_and_nothing_else() {
+        let p = json!({"width": 3, "holes_magnet": true, "holes_screw": true, "inside_label_text": "A"});
+        let q = preview_params(&p);
+        assert_eq!(q, json!({"width": 3, "holes_magnet": false, "holes_screw": false, "inside_label_text": "A"}));
+        assert_eq!(preview_params(&json!({"width": 2})), json!({"width": 2}));
+        assert!(plan("baseplate", &preview_params(&json!({"holes_magnet": true}))).is_ok());
     }
 
     #[test]

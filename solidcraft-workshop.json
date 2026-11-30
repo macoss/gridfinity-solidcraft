@@ -3,9 +3,9 @@
   "id": "gridfinity",
   "name": "Gridfinity",
   "kind": "plugin",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "licence": "MIT",
-  "min_app_version": "0.50.0",
+  "min_app_version": "0.52.0",
   "summary": "Gridfinity bins, lids, baseplates and drawer plates split to fit your printer, as editable SolidCraft features.",
   "description": "Bins (hollow, eco or solid) with dividers, scoops, label tabs and text, magnet and screw holes; flat or stackable lids; baseplates; drawer plates.",
   "category": "generators",
@@ -29,7 +29,7 @@
   ],
   "files": [
     {
-      "asset": "gridfinity-1.7.1.zip",
+      "asset": "gridfinity-1.8.0.zip",
       "role": "package"
     },
     {

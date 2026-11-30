@@ -158,6 +158,8 @@ pub fn entries() -> Vec<(&'static str, &'static str)> {
     v
 }
 
+const PANEL_ID: &str = "parts";
+
 /// The node the Layout tab starts at: after the Quick buttons.
 const LAYOUT: usize = 8 + 5;
 
@@ -197,13 +199,40 @@ pub fn declarations() -> Value {
     nodes.push(json!({"widget": {"text": "For the parts the Quick tab makes, kept in this design."}}));
     nodes.push(json!({"widget": {"form": {"bind": "/settings", "fields": SETTINGS.iter().map(|(k, l, kind, choices, _)|
         json!({"key": k, "label": l, "kind": kind, "choices": choices, "on_change": "settings-change"})).collect::<Vec<_>>()}}}));
-    json!({"ui_version": 1, "panels": [{"id": "parts", "title": "Gridfinity", "zones": ["bottom", "right"],
-        "layout": {"root": 0, "nodes": nodes}}], "workspaces": []})
+    json!({"ui_version": 1, "panels": [{"id": PANEL_ID, "title": "Gridfinity", "zones": ["bottom", "right"],
+        "layout": {"root": 0, "nodes": nodes}}], "workspaces": [workspace()]})
+}
+
+/// A Gridfinity workspace beside Design and Render (SolidCraft 0.51.2+): its own ribbon tab with
+/// every part, and the panel along the bottom (its Quick tab has the one-click parts).
+fn workspace() -> Value {
+    json!({"id": "gridfinity", "name": "Gridfinity", "icon": "pattern_rect", "applies_to": ["part", "assembly"],
+        "ribbon": [{"name": "Gridfinity", "groups": [
+            {"name": "Make", "entries": ["bin", "baseplate", "drawer"]},
+            {"name": "Change", "entries": ["edit", "panel"]}]}],
+        "panels": [["bottom", [PANEL_ID]]], "builtin_panels": ["browser"], "on_enter": null, "on_exit": null})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_workspace_places_the_panel_and_names_only_command_entries() {
+        let d = declarations();
+        let w = &d["workspaces"][0];
+        assert_eq!(w["panels"], json!([["bottom", [PANEL_ID]]]));
+        assert_eq!(d["panels"][0]["id"], PANEL_ID);
+        let names: Vec<&str> = entries().iter().map(|e| e.0).chain(["bin", "baseplate", "drawer", "edit"]).collect();
+        let mut n = 0;
+        for g in w["ribbon"][0]["groups"].as_array().unwrap() {
+            for e in g["entries"].as_array().unwrap() {
+                assert!(names.contains(&e.as_str().unwrap()), "{e}");
+                n += 1;
+            }
+        }
+        assert!(n <= 60);
+    }
     use serde_json::json;
 
     #[test]
